@@ -1,0 +1,12 @@
+{
+  "host": "metadata.example-zone.com",
+  "listen_port": 3200,
+  "inbox_dir": "/var/lib/provider-metadata-cloud/inbox",
+  "publish_dir": "/var/lib/provider-metadata-cloud/public",
+  "state_dir": "/var/lib/provider-metadata-cloud/state",
+  "store_layout_path": "/etc/provider-metadata-cloud/store_layout.json",
+  "store_dir": "/var/lib/provider-metadata-cloud/named-store",
+  "signing_key_path": "/etc/provider-metadata-cloud/zone-publish.pem",
+  "signing_kid": "#publish",
+  "ndn_scan_interval_secs": 10
+}

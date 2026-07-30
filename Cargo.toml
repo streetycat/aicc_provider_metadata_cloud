@@ -1,0 +1,22 @@
+[package]
+name = "provider-metadata-cloud"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+anyhow = "1.0.100"
+buckyos-http-server = { git = "https://github.com/buckyos/buckyos-base.git", branch = "beta2.2" }
+clap = { version = "4.5.54", features = ["derive"] }
+env_logger = "0.11.8"
+jsonwebtoken = { version = "10.2.0", features = ["aws_lc_rs"] }
+log = "0.4.29"
+named_store = { git = "https://github.com/buckyos/cyfs-ndn.git", rev = "8417e56fb4a9f596f81f674d5a528e99103d89e9" }
+ndn-toolkit = { git = "https://github.com/buckyos/cyfs-ndn.git", rev = "8417e56fb4a9f596f81f674d5a528e99103d89e9" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+tokio = { version = "1.49.0", features = ["full"] }
+
+[dev-dependencies]
+tempfile = "3.24.0"
