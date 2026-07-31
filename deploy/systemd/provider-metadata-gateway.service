@@ -1,0 +1,26 @@
+[Unit]
+Description=CYFS gateway for AICC provider metadata
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=provider-metadata
+Group=provider-metadata
+Environment=BUCKYOS_ROOT=/var/lib/provider-metadata-cloud/gateway-runtime
+WorkingDirectory=/var/lib/provider-metadata-cloud/gateway-runtime
+ExecStart=/usr/local/bin/cyfs-gateway --config_file /etc/provider-metadata-cloud/cyfs-gateway.yaml
+Restart=on-failure
+RestartSec=5s
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/provider-metadata-cloud/named-store /var/lib/provider-metadata-cloud/gateway-runtime
+ReadOnlyPaths=/etc/provider-metadata-cloud /var/lib/provider-metadata-cloud/public
+InaccessiblePaths=/etc/provider-metadata-cloud/zone-publish.pem
+
+[Install]
+WantedBy=multi-user.target

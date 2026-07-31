@@ -1,0 +1,15 @@
+[req]
+distinguished_name = dn
+prompt = no
+req_extensions = req_ext
+
+[dn]
+CN = metadata.example-zone.com
+
+[req_ext]
+subjectAltName = @alt_names
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+
+[alt_names]
+DNS.1 = metadata.example-zone.com

@@ -6,11 +6,11 @@ mod schema;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use config::AppConfig;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(name = "provider-metadata-cloud")]
-#[command(about = "Publish and serve BuckyOS AICC provider-driver metadata")]
+#[command(about = "Publish BuckyOS AICC provider-driver metadata for cyfs-gateway")]
 struct Cli {
     #[arg(long, global = true, default_value = "config.json")]
     config: PathBuf,
@@ -29,8 +29,6 @@ enum Command {
         signing_key_path: PathBuf,
         #[arg(long)]
         signing_kid: String,
-        #[arg(long, default_value_t = 3200)]
-        listen_port: u16,
         #[arg(long)]
         force: bool,
     },
@@ -42,7 +40,6 @@ enum Command {
         dry_run: bool,
     },
     Status,
-    Serve,
 }
 
 #[tokio::main]
@@ -55,7 +52,6 @@ async fn main() -> Result<()> {
             data_dir,
             signing_key_path,
             signing_kid,
-            listen_port,
             force,
         } => {
             if cli.config.exists() && !force {
@@ -70,7 +66,6 @@ async fn main() -> Result<()> {
                 host,
                 signing_key_path,
                 signing_kid,
-                listen_port,
             )?;
             config.create_layout()?;
             config.write(&cli.config)?;
@@ -100,15 +95,10 @@ async fn main() -> Result<()> {
             let status = publisher::status(&config)?;
             println!("{}", serde_json::to_string_pretty(&status)?);
         }
-        Command::Serve => {
-            let config = load_config(&cli.config)?;
-            config.validate_runtime()?;
-            ndn_server::serve(&config).await?;
-        }
     }
     Ok(())
 }
 
-fn load_config(path: &PathBuf) -> Result<AppConfig> {
+fn load_config(path: &Path) -> Result<AppConfig> {
     AppConfig::load(path).with_context(|| format!("load configuration {}", path.display()))
 }

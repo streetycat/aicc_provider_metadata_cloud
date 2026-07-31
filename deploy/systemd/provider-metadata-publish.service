@@ -1,6 +1,6 @@
 [Unit]
 Description=Publish BuckyOS provider metadata
-After=provider-metadata-cloud.service
+After=local-fs.target
 
 [Service]
 Type=oneshot

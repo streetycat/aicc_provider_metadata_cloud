@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 #[serde(deny_unknown_fields)]
 pub struct AppConfig {
     pub host: String,
-    pub listen_port: u16,
     pub inbox_dir: PathBuf,
     pub publish_dir: PathBuf,
     pub state_dir: PathBuf,
@@ -18,12 +17,6 @@ pub struct AppConfig {
     pub store_dir: PathBuf,
     pub signing_key_path: PathBuf,
     pub signing_kid: String,
-    #[serde(default = "default_ndn_scan_interval_secs")]
-    pub ndn_scan_interval_secs: u64,
-}
-
-fn default_ndn_scan_interval_secs() -> u64 {
-    10
 }
 
 impl AppConfig {
@@ -33,7 +26,6 @@ impl AppConfig {
         host: String,
         signing_key_path: PathBuf,
         signing_kid: String,
-        listen_port: u16,
     ) -> Result<Self> {
         let config_path = absolute_from_current(config_path.to_path_buf())?;
         let base = config_path
@@ -51,7 +43,6 @@ impl AppConfig {
         let signing_key_path = absolute_from_current(signing_key_path)?;
         let config = Self {
             host,
-            listen_port,
             inbox_dir: data_dir.join("inbox"),
             publish_dir: data_dir.join("public"),
             state_dir: data_dir.join("state"),
@@ -59,7 +50,6 @@ impl AppConfig {
             store_dir: data_dir.join("named-store"),
             signing_key_path,
             signing_kid,
-            ndn_scan_interval_secs: default_ndn_scan_interval_secs(),
         };
         config.validate_values()?;
         Ok(config)
@@ -148,14 +138,8 @@ impl AppConfig {
         {
             bail!("host must be a lowercase ASCII DNS hostname");
         }
-        if self.listen_port == 0 {
-            bail!("listen_port must be non-zero");
-        }
         if self.signing_kid.trim() != self.signing_kid || self.signing_kid.is_empty() {
             bail!("signing_kid must be a non-empty trimmed string");
-        }
-        if self.ndn_scan_interval_secs == 0 {
-            bail!("ndn_scan_interval_secs must be non-zero");
         }
         Ok(())
     }

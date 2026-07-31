@@ -3,42 +3,51 @@
 ## 请求链路
 
 ```text
-metadata JSON -> inbox -> publisher -> public + named-store
-                                      |
-AICC <- HTTPS/Nginx <- local NDN server
+metadata JSON -> inbox -> provider-metadata-cloud -> public + named-store
+                                                     |
+AICC <- HTTPS / PathObject <- cyfs-gateway cyfs-dir -+
 ```
 
-发布器和 NDN 服务是同一个二进制的不同子命令。`serve` 只监听 `127.0.0.1:3200`，公网只开放 Nginx 的 443。
+发布器是 `public/`、`.cyobj` 和 NamedStore 的唯一写入者。cyfs-gateway 使用同一 `semantic_root` 和 `store_layout.json`，但必须配置 `scan_interval_secs: 0`，只提供网络读取。
 
-## 三类身份和密钥
+这条限制很重要：如果 gateway 也扫描，它可能用不同的 host/密钥重建 sidecar。发布器随后可能认为文件未变化而复用错误 sidecar。关闭 gateway 扫描后，manifest/index 中的 ObjectId 全部直接取自发布器刚生成的 FileObject sidecar，因此不会出现“发布器 ObjectId”和“服务端 ObjectId”两套结果。
 
-1. NDN 发布身份：Ed25519 私钥用于签发 `cyfs-path-obj`。对应公钥的 `kid` 必须存在于发布域名解析得到的 Zone Document，并获准 `zone:publish` scope。AICC 会从实际请求 host 解析 Zone Document，再校验 `kid`、权限、签名、host、path 和 ObjId。
-2. HTTPS 身份：Nginx 使用可信 CA 签发的 TLS 证书。它只保护传输，不能替代 NDN 发布身份。
-3. Linux 运行身份：服务以无登录的 `provider-metadata` 用户运行，私钥仅允许 `root` 和该组读取。
+## host、DNS 与三类身份
 
-这三者不能互相替代。NDN 私钥不要提交到 Git、放进 inbox 或交给 metadata 编辑器。
+`host` 不是为了把请求路由到 IP；DNS 已经负责路由。发布器把 `host + path + target ObjectId + 有效期` 写入并签名为 PathObject。AICC 按实际 HTTP host 解析 Zone Document，检查 `kid` 具有 `zone:publish` scope，再校验签名、host、path 和对象内容。
 
-metadata 下载端点按公开只读内容设计，安全目标是“可验证且不可伪造”，不是保密。JSON 中不得放 API token、账号口令或其他秘密；`provider_options` 可容纳自定义字段，发布前仍需人工检查。公网仅开放 80/443，3200 只监听回环地址。
+因此 DNS 指向正确 IP 只是第一步。请求域名、发布器配置的 `host`、TLS 证书 SAN、AICC 配置的 URL，以及 Zone Document 对应的名字必须完全一致。
+
+三类身份分别是：
+
+1. NDN 发布身份：Ed25519 私钥只由发布器读取，用于 PathObject；对应 `kid` 必须登记在 Zone Document 并具备 `zone:publish`。
+2. HTTPS 身份：cyfs-gateway 使用 TLS 证书保护传输。局域网可使用自建 CA，但必须把 CA 导入 AICC 客户端信任库。
+3. Linux 身份：发布器和 gateway 以无登录的 `provider-metadata` 用户运行。systemd 限制 gateway 对 `public/` 和配置目录只读，并显式屏蔽 NDN 发布私钥路径。
+
+NDN 私钥不要提交到 Git、放进 inbox，或交给未来的 metadata 编辑器。metadata 是公开内容，JSON 不得包含 API token、账号口令或其他秘密。
 
 ## 持久目录
 
 ```text
 /etc/provider-metadata-cloud/
-  config.json                 程序配置
-  store_layout.json           NDN store 布局
+  config.json                 发布器配置
+  cyfs-gateway.yaml           gateway 配置
+  store_layout.json           NamedStore 布局
   zone-publish.pem            NDN 发布私钥
+  tls/                        TLS 证书和私钥
 
 /var/lib/provider-metadata-cloud/
   inbox/                      管理员维护的完整输入集合
-  public/                     发布树；index 最后原子切换
-  named-store/                NDN 对象和 chunk 存储
-  state/                      发布互斥锁
+  public/                     发布树与 .cyobj sidecar
+  named-store/                NDN 对象和 chunk
+  state/                      发布状态和互斥锁
+  gateway-runtime/            gateway 日志和独立运行数据
 ```
 
-`public/v1/providers/<driver>-<revision>.json` 和 manifest 是不可变文件；`index.json` 是唯一的可变入口。发布过程中先写 provider，再写 manifest，最后原子替换 index。进程在 index 更新前中断只会留下未引用文件，不会形成半次发布。
+provider 文件和 manifest 是不可变文件，`index.json` 是唯一可变入口。发布顺序是 provider、manifest、最后原子替换 index；中断不会暴露半次发布。
 
 ## 备份与恢复
 
-至少备份 `/etc/provider-metadata-cloud` 和 `/var/lib/provider-metadata-cloud`。恢复时保持域名、发布私钥和 `kid` 一致，然后启动服务。若仅丢失 `named-store/`，停止服务后保留 `public/`，重建空 store 并执行一次 `publish`；无内容变化时发布器不会重建 sidecar，因此推荐从备份恢复整个目录。不要手工修改 `public/` 或 `.cyobj` 文件。
+同时备份 `/etc/provider-metadata-cloud` 和 `/var/lib/provider-metadata-cloud`。恢复时必须保持 host、发布私钥和 `kid` 一致，然后先执行一次 `publish`，再启动 gateway。不要手工修改 `public/` 或 `.cyobj`。
 
-Linux 上发布进程异常退出后，下一次发布会在对应 PID 已不存在时自动清理陈旧锁。若仍提示锁被占用，先用 `ps -fp "$(cat /var/lib/provider-metadata-cloud/state/publish.lock)"` 确认没有发布进程，再删除锁文件。
+若发布锁残留，先确认锁文件中的 PID 已不存在，再删除 `/var/lib/provider-metadata-cloud/state/publish.lock`。如果只丢失 NamedStore，最稳妥的处理是从备份恢复整个数据目录；直接重发未变化文件不一定会重建已有 sidecar。

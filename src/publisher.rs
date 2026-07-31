@@ -356,7 +356,7 @@ fn load_current(config: &AppConfig) -> Result<Option<CurrentPublication>> {
         serde_json::from_slice(&std::fs::read(&index_path)?).context("parse current index")?;
     if index.format != INDEX_FORMAT
         || index.index_version != 1
-        || index.required_features.len() != 0
+        || !index.required_features.is_empty()
         || index.tracks.len() != 1
     {
         bail!("current index is incompatible or damaged");
@@ -706,7 +706,6 @@ mod tests {
     fn test_config(root: &Path) -> AppConfig {
         AppConfig {
             host: "metadata.example.com".to_string(),
-            listen_port: 3200,
             inbox_dir: root.join("inbox"),
             publish_dir: root.join("public"),
             state_dir: root.join("state"),
@@ -714,7 +713,6 @@ mod tests {
             store_dir: root.join("store"),
             signing_key_path: root.join("key.pem"),
             signing_kid: "#publish".to_string(),
-            ndn_scan_interval_secs: 10,
         }
     }
 }

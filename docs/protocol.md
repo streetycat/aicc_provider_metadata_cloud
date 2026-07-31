@@ -36,7 +36,7 @@ aicc/driver-metadata/
       <provider>-<revision>.json.cyobj
 ```
 
-AICC 固定从 `https://<host>/aicc/driver-metadata/index.json` 开始，沿 index 中的 manifest ObjId 和 manifest 中的 provider ObjId 读取。普通静态 Web 服务器不能生成可验证的 PathObject，因此不能替换本工程的 NDN 服务。
+AICC 固定从 `https://<host>/aicc/driver-metadata/index.json` 开始，沿 index 中的 manifest ObjId 和 manifest 中的 provider ObjId 读取。发布器先调用 `NdnDirServer::scan_and_objectify`，再从对应 `.cyobj` 读取实际 FileObject ID 写入 manifest/index；它不会另算一套 ID。cyfs-gateway 关闭扫描后直接服务这些对象和 sidecar。普通静态 Web 服务器不能提供可验证的 PathObject，因此不能替换 `cyfs-dir`。
 
 发布器会用 JSON 允许的尾随空白将小文件补齐到 12 KiB。这是 NDN LocalLink 生成 QCID 的最小尺寸要求，不改变 JSON 内容含义；不要在 `public/` 中手工去除这些空白。
 

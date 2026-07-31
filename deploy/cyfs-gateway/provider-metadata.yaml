@@ -1,0 +1,28 @@
+stacks:
+  provider_metadata_https:
+    protocol: tls
+    bind: 0.0.0.0:443
+    alpn_protocols:
+      - http/1.1
+    certs:
+      - domain: metadata.example-zone.com
+        cert_path: /etc/provider-metadata-cloud/tls/fullchain.pem
+        key_path: /etc/provider-metadata-cloud/tls/privkey.pem
+    hook_point:
+      main:
+        priority: 1
+        blocks:
+          default:
+            priority: 1
+            block: |
+              http-probe && call-server provider_metadata;
+              reject;
+
+servers:
+  provider_metadata:
+    type: cyfs-dir
+    named_store_config_path: /etc/provider-metadata-cloud/store_layout.json
+    semantic_root: /var/lib/provider-metadata-cloud/public
+    url_prefix: ""
+    mode: local-link
+    scan_interval_secs: 0
