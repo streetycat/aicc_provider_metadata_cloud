@@ -1,13 +1,13 @@
-# Ubuntu 虚拟机部署与发布手册
+# Ubuntu 公网部署与发布手册
 
-本文以 Ubuntu 24.04、虚拟机 IP `192.168.1.50`、域名 `metadata.example-zone.com` 为例。请逐处替换域名、IP、仓库地址和 `#publish`。第一轮建议只在局域网开放 443。
+本文只说明 Ubuntu 24.04 公网正式部署，示例域名为 `metadata.example-zone.com`。请逐处替换域名、ACME 邮箱、仓库地址和示例 key id `#provider-metadata-publish-2026`。上线前的内网演练另见[局域网虚拟机测试手册](lan-vm-testing.md)。
 
 ## 1. 部署前必须准备
 
-- 虚拟机使用桥接网络或有可访问的端口转发，并固定 IP。
-- 局域网 DNS 把 `metadata.example-zone.com` 指向虚拟机；临时测试也可在每台客户端的 hosts 文件加入 `192.168.1.50 metadata.example-zone.com`。
-- 一把 Ed25519 发布私钥及 key id。对应公钥已登记到该 host 解析得到的 Zone Document，并在 `keyScope.zone:publish` 中授权。
-- TLS 证书。局域网测试可按第 5 节生成本地 CA；AICC 所在机器必须信任该 CA。
+- 一台具有固定公网 IPv4 或 IPv6 的 Ubuntu 服务器，云安全组和主机防火墙允许公网 TCP 443。
+- 正式域名的 A/AAAA 记录已经指向服务器。不要保留指向不可达地址的 AAAA 记录。
+- 一把 Ed25519 发布私钥及 key id。尚未准备时，先按[NDN 发布身份生成与登记](publishing-identity.md)生成密钥，并由 Zone 管理员将公钥登记到权威 Zone Document 的 `keyScope.zone:publish`。
+- 一个用于 ACME/Let's Encrypt 到期通知的有效邮箱；cyfs-gateway 将通过 `tls-alpn-01` 自动申请和续期证书。
 - 本工程 Git 地址，以及兼容 beta 2.2 的 cyfs-gateway。本文固定使用 BuckyOS 当前锁定的 gateway 提交 `c6325705cfbe2a453fd24ff2cb64d202b197cc62`；发布器的 `cyfs-ndn` 同步锁定为 `a0026f8c27efb0c4fc359ce39e9c658bc5cb00c3`。
 
 只有 DNS、没有 Zone Document 授权时，浏览器或 curl 可能成功，但 AICC 的严格 NDN 验证一定失败。
@@ -22,7 +22,7 @@ source "$HOME/.cargo/env"
 rustup toolchain install stable
 ```
 
-生产服务器可改为复制 CI 构建并校验过的二进制；以下步骤适合首次虚拟机演练。
+正式环境推荐复制 CI 构建、校验并留档的二进制。尚未建立 CI 时，可先按下一节在服务器构建。
 
 ## 3. 构建并安装两个程序
 
@@ -58,7 +58,7 @@ sudo install -d -o root -g provider-metadata -m 0750 /etc/provider-metadata-clou
 sudo install -d -o root -g provider-metadata -m 0750 /etc/provider-metadata-cloud/tls
 ```
 
-把 Zone 管理员交付的私钥安装到服务器。不要从聊天记录或 Git 复制生产私钥：
+把安全生成的私钥安装到服务器。不要从聊天记录或 Git 复制生产私钥：
 
 ```bash
 sudo install -o root -g provider-metadata -m 0640 /安全位置/zone-publish.pem /etc/provider-metadata-cloud/zone-publish.pem
@@ -72,44 +72,22 @@ sudo -u provider-metadata provider-metadata-cloud \
   --host metadata.example-zone.com \
   --data-dir /var/lib/provider-metadata-cloud \
   --signing-key-path /etc/provider-metadata-cloud/zone-publish.pem \
-  --signing-kid '#publish'
+  --signing-kid '#provider-metadata-publish-2026'
 ```
 
 检查 `/etc/provider-metadata-cloud/config.json` 中没有端口或 gateway 扫描配置；发布器只负责发布。
 
-## 5. 为局域网测试生成 TLS 证书
+## 5. 检查公网 DNS 和网络
 
-正式公网部署应使用受信任 CA。局域网可创建一次测试 CA：
+在启动 gateway 前，从服务器和外部网络分别确认正式域名解析到这台服务器：
 
 ```bash
-cd ~/aicc_provider_metadata_cloud
-cp deploy/tls/openssl-san.example.cnf /tmp/provider-metadata-san.cnf
-sed -i 's/metadata.example-zone.com/你的实际域名/g' /tmp/provider-metadata-san.cnf
-
-openssl req -x509 -newkey rsa:3072 -nodes -days 3650 \
-  -keyout /tmp/provider-metadata-lan-ca.key \
-  -out /tmp/provider-metadata-lan-ca.crt \
-  -subj '/CN=Provider Metadata LAN Test CA'
-
-openssl req -newkey rsa:3072 -nodes \
-  -keyout /tmp/provider-metadata-tls.key \
-  -out /tmp/provider-metadata-tls.csr \
-  -config /tmp/provider-metadata-san.cnf
-
-openssl x509 -req -days 825 \
-  -in /tmp/provider-metadata-tls.csr \
-  -CA /tmp/provider-metadata-lan-ca.crt \
-  -CAkey /tmp/provider-metadata-lan-ca.key \
-  -CAcreateserial \
-  -out /tmp/provider-metadata-tls.crt \
-  -extfile /tmp/provider-metadata-san.cnf \
-  -extensions req_ext
-
-sudo install -o root -g provider-metadata -m 0640 /tmp/provider-metadata-tls.key /etc/provider-metadata-cloud/tls/privkey.pem
-sudo install -o root -g provider-metadata -m 0644 /tmp/provider-metadata-tls.crt /etc/provider-metadata-cloud/tls/fullchain.pem
+getent ahosts metadata.example-zone.com
+sudo ss -lntp | grep ':443' || true
+sudo ufw allow 443/tcp
 ```
 
-把 `/tmp/provider-metadata-lan-ca.crt` 安全复制到 AICC 客户端并导入“受信任的根证书颁发机构”。不要复制 CA 私钥。浏览器单独点击“继续访问”不等于系统或 AICC 已信任证书。
+443 必须没有被 Nginx、Apache 或其他进程占用。还要在云平台安全组中开放 TCP 443。`tls-alpn-01` 的证书挑战也使用 443，不需要为了本服务安装 Nginx 或开放 80。
 
 ## 6. 安装 cyfs-gateway 配置和 systemd 服务
 
@@ -117,6 +95,7 @@ sudo install -o root -g provider-metadata -m 0644 /tmp/provider-metadata-tls.crt
 cd ~/aicc_provider_metadata_cloud
 sudo cp deploy/cyfs-gateway/provider-metadata.yaml /etc/provider-metadata-cloud/cyfs-gateway.yaml
 sudo sed -i 's/metadata.example-zone.com/你的实际域名/g' /etc/provider-metadata-cloud/cyfs-gateway.yaml
+sudo sed -i 's/admin@example-zone.com/你的ACME通知邮箱/g' /etc/provider-metadata-cloud/cyfs-gateway.yaml
 sudo chown root:provider-metadata /etc/provider-metadata-cloud/cyfs-gateway.yaml
 sudo chmod 0640 /etc/provider-metadata-cloud/cyfs-gateway.yaml
 
@@ -132,6 +111,7 @@ sudo systemctl daemon-reload
 - `named_store_config_path` 与发布器生成的位置相同；
 - `scan_interval_secs: 0`；
 - 没有 `signing_key_path` 和 `signing_kid`。
+- `acme.account` 是有效邮箱，证书条目使用正式域名和 `tls-alpn-01`。
 
 先不要启动 gateway，完成首次发布后再启动。
 
@@ -161,7 +141,7 @@ sudo -u provider-metadata test -f /var/lib/provider-metadata-cloud/public/aicc/d
 sudo -u provider-metadata test -f /var/lib/provider-metadata-cloud/public/aicc/driver-metadata/index.json.cyobj
 ```
 
-## 8. 启动服务并从另一台机器验证
+## 8. 启动服务并从公网验证
 
 ```bash
 sudo systemctl enable --now provider-metadata-gateway.service
@@ -171,7 +151,7 @@ sudo journalctl -u provider-metadata-gateway.service -n 100 --no-pager
 sudo ss -lntp | grep ':443'
 ```
 
-在另一台已配置 DNS/hosts 且信任测试 CA 的机器上：
+首次启动时 gateway 会完成 ACME 挑战并保存证书。从服务器外部网络执行：
 
 ```bash
 curl -fsv https://metadata.example-zone.com/aicc/driver-metadata/index.json -o /tmp/index.json
@@ -207,8 +187,8 @@ gateway 不需要因 metadata 更新而重启，它会在下一次请求读取�
 
 ## 10. 常见故障
 
-- `connection refused`：检查 gateway 服务、443 监听、虚拟机网络模式和防火墙。
-- TLS 错误：检查请求域名是否在证书 SAN 中，以及客户端是否真正信任测试 CA。
+- `connection refused`：检查 gateway 服务、443 监听、云安全组、主机防火墙和公网路由。
+- ACME/TLS 错误：检查 A/AAAA、443 是否公网可达、域名是否被其他服务占用，以及 `acme.account` 和 gateway 日志。
 - 有 JSON、无 `cyfs-path-obj`：停止 gateway，重新确认它的扫描为 0；检查发布私钥、`kid` 和 `.cyobj`。
 - AICC 报 host/path 签名不匹配：检查发布器 `host`、AICC URL、DNS 名和 TLS 域名是否逐字一致，不要用 IP URL 访问。
 - AICC 报 unknown kid/scope：修正 Zone Document；DNS 记录不能替代 `zone:publish` 授权。

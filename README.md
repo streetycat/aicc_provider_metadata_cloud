@@ -6,7 +6,9 @@
 
 ## 文档入口
 
-- Ubuntu 虚拟机首次部署和日常发布：[docs/ubuntu-deployment.md](docs/ubuntu-deployment.md)
+- Ubuntu 公网正式部署与日常发布：[docs/ubuntu-deployment.md](docs/ubuntu-deployment.md)
+- Ubuntu 局域网虚拟机测试：[docs/lan-vm-testing.md](docs/lan-vm-testing.md)
+- NDN 发布密钥生成与 Zone Document 登记：[docs/publishing-identity.md](docs/publishing-identity.md)
 - 架构、身份与故障恢复：[docs/architecture.md](docs/architecture.md)
 - 输入和发布协议：[docs/protocol.md](docs/protocol.md)
 - 可复制的部署模板：[deploy/](deploy/)

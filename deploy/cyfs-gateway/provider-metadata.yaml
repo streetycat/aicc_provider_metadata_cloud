@@ -1,3 +1,9 @@
+acme:
+  account: admin@example-zone.com
+  issuer: https://acme-v02.api.letsencrypt.org/directory
+  check_interval: 43200
+  renew_before_expiry: 2592000
+
 stacks:
   provider_metadata_https:
     protocol: tls
@@ -6,8 +12,7 @@ stacks:
       - http/1.1
     certs:
       - domain: metadata.example-zone.com
-        cert_path: /etc/provider-metadata-cloud/tls/fullchain.pem
-        key_path: /etc/provider-metadata-cloud/tls/privkey.pem
+        acme_type: tls-alpn-01
     hook_point:
       main:
         priority: 1
