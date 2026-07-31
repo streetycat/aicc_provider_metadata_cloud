@@ -632,9 +632,9 @@ mod tests {
     }
 
     #[test]
-    fn documented_example_is_valid() {
+    fn current_openai_example_is_valid() {
         let document: DriverMetadataDocument =
-            serde_json::from_str(include_str!("../examples/inbox/example-provider.json")).unwrap();
+            serde_json::from_str(include_str!("../examples/inbox/openai.json")).unwrap();
         validate_metadata(&document).unwrap();
     }
 

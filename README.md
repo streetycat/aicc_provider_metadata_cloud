@@ -10,7 +10,7 @@
 - 架构、身份与故障恢复：[docs/architecture.md](docs/architecture.md)
 - 输入和发布协议：[docs/protocol.md](docs/protocol.md)
 - 可复制的部署模板：[deploy/](deploy/)
-- 最小 metadata 示例：[examples/inbox/example-provider.json](examples/inbox/example-provider.json)
+- 当前 OpenAI metadata 示例：[examples/inbox/openai.json](examples/inbox/openai.json)
 
 ## 日常命令
 

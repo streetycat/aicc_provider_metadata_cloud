@@ -138,11 +138,11 @@ sudo systemctl daemon-reload
 ## 7. 放入 metadata 并首次发布
 
 ```bash
-sudo cp ~/aicc_provider_metadata_cloud/examples/inbox/example-provider.json \
-  /var/lib/provider-metadata-cloud/inbox/example-provider.json
+sudo cp ~/aicc_provider_metadata_cloud/examples/inbox/openai.json \
+  /var/lib/provider-metadata-cloud/inbox/openai.json
 sudo chown provider-metadata:provider-metadata \
-  /var/lib/provider-metadata-cloud/inbox/example-provider.json
-sudo chmod 0640 /var/lib/provider-metadata-cloud/inbox/example-provider.json
+  /var/lib/provider-metadata-cloud/inbox/openai.json
+sudo chmod 0640 /var/lib/provider-metadata-cloud/inbox/openai.json
 
 sudo -u provider-metadata provider-metadata-cloud \
   --config /etc/provider-metadata-cloud/config.json validate
