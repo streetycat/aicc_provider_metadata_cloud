@@ -207,8 +207,8 @@ stacks:
     bind: 0.0.0.0:443
     alpn_protocols:
       - http/1.1
-    certs:
-      - domain: $host
+    hosts:
+      - host: $host
         cert_path: /etc/provider-metadata-cloud/tls/fullchain.pem
         key_path: /etc/provider-metadata-cloud/tls/privkey.pem
     hook_point:
@@ -237,6 +237,9 @@ acme:
   issuer: https://acme-v02.api.letsencrypt.org/directory
   check_interval: 43200
   renew_before_expiry: 2592000
+  hosts:
+    - host: $host
+      challenge_type: tls-alpn-01
 
 stacks:
   provider_metadata_https:
@@ -244,9 +247,8 @@ stacks:
     bind: 0.0.0.0:443
     alpn_protocols:
       - http/1.1
-    certs:
-      - domain: $host
-        acme_type: tls-alpn-01
+    hosts:
+      - $host
     hook_point:
       main:
         priority: 1

@@ -55,8 +55,20 @@ bash "$script_dir/create-standalone-cloud-bundle.sh" \
 test ! -e "$test_root/acme/tls/privkey.pem"
 grep -Fq 'account: admin@example.com' \
   "$test_root/acme/config/cyfs-gateway.yaml"
-grep -Fq 'domain: metadata.example.com' \
+grep -Fq 'host: metadata.example.com' \
   "$test_root/acme/config/cyfs-gateway.yaml"
+grep -Fq 'challenge_type: tls-alpn-01' \
+  "$test_root/acme/config/cyfs-gateway.yaml"
+grep -Fq 'hosts:' "$test_root/lan/config/cyfs-gateway.yaml"
+grep -Fq 'host: metadata.test.buckyos.io' \
+  "$test_root/lan/config/cyfs-gateway.yaml"
+grep -Fq -- '- metadata.example.com' \
+  "$test_root/acme/config/cyfs-gateway.yaml"
+if grep -Fq 'certs:' "$test_root/lan/config/cyfs-gateway.yaml" ||
+  grep -Fq 'acme_type:' "$test_root/acme/config/cyfs-gateway.yaml"; then
+  printf '%s\n' 'generator emitted legacy TLS host configuration' >&2
+  exit 1
+fi
 
 if bash "$script_dir/create-standalone-cloud-bundle.sh" \
   --host INVALID_HOST \

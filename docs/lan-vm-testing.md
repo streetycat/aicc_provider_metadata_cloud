@@ -97,8 +97,8 @@ sudo install -o root -g provider-metadata -m 0644 \
 删除 `/etc/provider-metadata-cloud/cyfs-gateway.yaml` 顶层的 `acme:` 段，并把证书条目改为：
 
 ```yaml
-certs:
-  - domain: 你的测试域名
+hosts:
+  - host: 你的测试域名
     cert_path: /etc/provider-metadata-cloud/tls/fullchain.pem
     key_path: /etc/provider-metadata-cloud/tls/privkey.pem
 ```

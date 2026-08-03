@@ -3,6 +3,9 @@ acme:
   issuer: https://acme-v02.api.letsencrypt.org/directory
   check_interval: 43200
   renew_before_expiry: 2592000
+  hosts:
+    - host: metadata.example-zone.com
+      challenge_type: tls-alpn-01
 
 stacks:
   provider_metadata_https:
@@ -10,9 +13,8 @@ stacks:
     bind: 0.0.0.0:443
     alpn_protocols:
       - http/1.1
-    certs:
-      - domain: metadata.example-zone.com
-        acme_type: tls-alpn-01
+    hosts:
+      - metadata.example-zone.com
     hook_point:
       main:
         priority: 1
