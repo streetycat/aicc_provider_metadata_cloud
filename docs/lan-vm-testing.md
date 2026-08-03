@@ -1,6 +1,6 @@
 # Ubuntu 局域网虚拟机测试手册
 
-本文仅说明局域网测试相对[公网正式部署手册](ubuntu-deployment.md)的差异。发布器、NDN 对象格式、PathObject 签名、NamedStore、cyfs-gateway `cyfs-dir` 和 systemd 服务与正式环境完全相同，没有局域网专用实现。
+本文仅说明局域网测试相对[公网正式部署手册](ubuntu-deployment.md)的差异。推荐让 cloud 使用独立 `did:web` 身份，完整步骤见[独立 did:web Cloud 部署](standalone-did-web-deployment.md)。发布器、NDN 对象格式、PathObject 签名、NamedStore、cyfs-gateway `cyfs-dir` 和 systemd 服务与正式环境完全相同，没有局域网专用实现。
 
 局域网测试用于正式上线前验证部署操作和完整下载链路，不能替代公网 DNS、可信 TLS 证书、Zone Document 和外部可达性验收。
 
@@ -35,7 +35,13 @@
 
 hosts 文件只能替代 DNS 到 IP 的路由，不能替代 Zone Document 中的 `zone:publish` 授权。
 
-### 2.1 使用完全自控的测试 Zone
+### 2.1 推荐：使用独立 cloud hostname
+
+AICC 客户端执行 `uv run ./start.py --reinstall dev` 时使用 `test.buckyos.io`。不要让 cloud 也安装同一个 `dev` 环境：开发 seed 的 Owner、Zone 和设备身份是固定测试身份，两台机器会成为身份克隆。
+
+cloud 应使用 `metadata.test.buckyos.io` 等不同 hostname，并通过静态 `/.well-known/did.json` 建立独立 `did:web` 身份。cloud 不需要 BuckyOS、用户、设备、OOD 或激活流程；按[独立 did:web Cloud 部署](standalone-did-web-deployment.md)生成并安装 standalone bundle。正常运行时只有 cyfs-gateway 常驻。
+
+### 2.2 保留方案：复用完全自控的测试 Zone
 
 BuckyOS 的首次激活会生成 Owner、Boot、Device 和 Zone Document，由 Owner 主密钥签名，并在提交激活时通过 SN 发布 Zone Document；不需要在本工程中另行“创建 Zone”。激活后的公开 Zone JWT 保存在 `/opt/buckyos/etc/zone_document.jwt`，但 Owner 主私钥不会保存在这里。
 

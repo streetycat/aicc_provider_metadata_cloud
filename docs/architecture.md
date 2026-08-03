@@ -24,6 +24,8 @@ AICC <- HTTPS / PathObject <- cyfs-gateway cyfs-dir -+
 2. HTTPS 身份：正式环境由 cyfs-gateway 通过 ACME 自动申请和续期可信 TLS 证书。局域网测试不需要 ACME 邮箱，可改用自建 CA，但必须把 CA 导入 AICC 客户端信任库；当前 AICC metadata updater 不接受 HTTP source URL。
 3. Linux 身份：发布器和 gateway 以无登录的 `provider-metadata` 用户运行。systemd 限制 gateway 对 `public/` 和配置目录只读，并显式屏蔽 NDN 发布私钥路径。
 
+当 cloud 使用独立 hostname 时，可以把第一类身份实现为静态 `did:web` Zone Document：同一个 cyfs-gateway 从 `public/.well-known/did.json` 提供公钥和 `zone:publish` 授权。它不属于 AICC 的 BuckyOS Zone，不需要 BuckyOS 用户、设备、OOD、SN 或激活。生成与安装由 `tools/` 下的独立运营脚本完成，不进入正式 Rust 二进制。
+
 NDN 私钥不要提交到 Git、放进 inbox，或交给未来的 metadata 编辑器。metadata 是公开内容，JSON 不得包含 API token、账号口令或其他秘密。
 
 ## 持久目录

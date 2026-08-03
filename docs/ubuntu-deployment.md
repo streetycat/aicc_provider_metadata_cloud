@@ -2,6 +2,8 @@
 
 本文只说明 Ubuntu 24.04 公网正式部署，示例域名为 `metadata.example-zone.com`。请逐处替换域名、ACME 邮箱、仓库地址和示例 key id `#provider-metadata-publish-2026`。上线前的内网演练另见[局域网虚拟机测试手册](lan-vm-testing.md)。
 
+若 cloud 运营方控制独立域名，推荐先按[独立 did:web Cloud 部署](standalone-did-web-deployment.md)生成和安装运营 bundle。该方式不要求 cloud 激活 BuckyOS，长期常驻进程只有 cyfs-gateway；本手册保留用于手工部署、复用既有 Zone 或定制目录布局。
+
 ## 1. 部署前必须准备
 
 - 一台具有固定公网 IPv4 或 IPv6 的 Ubuntu 服务器，云安全组和主机防火墙允许公网 TCP 443。

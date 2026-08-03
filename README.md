@@ -8,11 +8,13 @@
 
 - Ubuntu 公网正式部署与日常发布：[docs/ubuntu-deployment.md](docs/ubuntu-deployment.md)
 - Ubuntu 局域网虚拟机测试：[docs/lan-vm-testing.md](docs/lan-vm-testing.md)
+- 推荐的独立 `did:web` cloud 部署与运营交接：[docs/standalone-did-web-deployment.md](docs/standalone-did-web-deployment.md)
 - NDN 发布密钥生成与 Zone Document 登记：[docs/publishing-identity.md](docs/publishing-identity.md)
 - 架构、身份与故障恢复：[docs/architecture.md](docs/architecture.md)
 - 输入和发布协议：[docs/protocol.md](docs/protocol.md)
 - 可复制的部署模板：[deploy/](deploy/)
 - 当前 OpenAI metadata 示例：[examples/inbox/openai.json](examples/inbox/openai.json)
+- 可独立复制使用的初始化工具：[tools/](tools/)
 
 ## 日常命令
 

@@ -2,6 +2,8 @@
 
 发布身份用于签发 PathObject，与 HTTPS 证书是两套独立密钥。本工程要求 Ed25519 PKCS#8 PEM 私钥；AICC 根据 PathObject 的 `kid`，从请求 host 对应的权威 Zone Document 中取得公钥并检查 `zone:publish` 权限。
 
+如果 metadata cloud 自己控制独立 hostname，优先使用[独立 did:web Cloud 部署](standalone-did-web-deployment.md)：由运营管理员在 cloud 侧生成自己的密钥并静态发布 `/.well-known/did.json`，无需修改 AICC 所在 BuckyOS Zone。下文“登记到现有 Zone Document”只适用于确实要复用已有 Zone hostname 的部署。
+
 ## 1. 在安全的管理机器生成密钥
 
 不要在 Git 工作区、共享目录或 metadata 服务器的 inbox 中生成生产私钥。在 Ubuntu 管理机器执行：
