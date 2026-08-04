@@ -12,6 +12,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const MAX_PROVIDER_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_MANIFEST_METADATA_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_PROVIDERS: usize = 1024;
 const MIN_NDN_LOCAL_LINK_BYTES: usize = 12 * 1024;
 
@@ -152,6 +154,7 @@ pub async fn publish(
         let mut comparison = input.document.clone();
         comparison.revision_seq = comparison_revision;
         let unchanged = previous
+            .filter(|file| file.schema_version == comparison.schema_version)
             .map(|file| load_published_document(config, file))
             .transpose()?
             .is_some_and(|published| documents_equal(&comparison, &published));
@@ -191,6 +194,8 @@ pub async fn publish(
             source_url: config.source_url(),
         });
     }
+
+    validate_metadata_budget(&planned_documents)?;
 
     let next_revision = current
         .as_ref()
@@ -274,6 +279,9 @@ pub async fn publish(
         .publish_dir
         .join("aicc/driver-metadata/v1")
         .join(&manifest_name);
+    if pretty_json(&manifest)?.len() as u64 > MAX_MANIFEST_BYTES {
+        bail!("metadata manifest exceeds 1 MiB");
+    }
     write_immutable_json(&manifest_path, &manifest)?;
     ndn_server::objectify(config).await?;
     let manifest_obj_id = read_sidecar_obj_id(&manifest_path)?;
@@ -412,6 +420,25 @@ fn safe_public_path(config: &AppConfig, relative: &str) -> Result<PathBuf> {
 
 fn documents_equal(left: &DriverMetadataDocument, right: &DriverMetadataDocument) -> bool {
     serde_json::to_value(left).ok() == serde_json::to_value(right).ok()
+}
+
+fn validate_metadata_budget(
+    documents: &BTreeMap<String, (DriverMetadataDocument, bool)>,
+) -> Result<()> {
+    let mut total = 0u64;
+    for (driver, (document, _)) in documents {
+        let size = pretty_json(document)?.len() as u64;
+        if size > MAX_PROVIDER_BYTES {
+            bail!("provider metadata exceeds 64 MiB after serialization: {driver}");
+        }
+        total = total
+            .checked_add(size)
+            .ok_or_else(|| anyhow::anyhow!("provider metadata total size overflow"))?;
+        if total > MAX_MANIFEST_METADATA_BYTES {
+            bail!("manifest provider metadata exceeds 512 MiB in total");
+        }
+    }
+    Ok(())
 }
 
 fn write_immutable_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -657,6 +684,13 @@ mod tests {
         assert_eq!(first.outcome, "published");
         assert_eq!(first.revision_seq, 1);
         assert_eq!(first.added, vec!["openai"]);
+        let publication = load_current(&config).unwrap().unwrap();
+        assert_eq!(publication.manifest.protocol_version, 1);
+        assert_eq!(publication.manifest.files[0].schema_version, 2);
+        assert_eq!(
+            publication.manifest.files[0].path,
+            "v1/providers/openai-1.json"
+        );
         assert!(
             config
                 .publish_dir
@@ -697,7 +731,7 @@ mod tests {
     fn minimal_document(driver: &str) -> DriverMetadataDocument {
         DriverMetadataDocument {
             format: METADATA_FORMAT.to_string(),
-            schema_version: 1,
+            schema_version: 2,
             provider_driver: driver.to_string(),
             ..Default::default()
         }

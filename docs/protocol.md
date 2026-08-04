@@ -6,7 +6,8 @@
 - `provider_driver` 最长 64 字节，只允许小写字母、数字、`-`，且必须与文件名一致。
 - 只读取 inbox 第一层的 `.json` 文件；其他文件和子目录被忽略。
 - inbox 至少包含一个 provider，最多 1024 个；单文件最大 64 MiB。
-- JSON 拒绝未知字段，`format` 必须是 `buckyos.aicc.provider-driver-metadata`，`schema_version` 必须是 `1`。
+- 发布后的 manifest 最大 1 MiB；同一 manifest 引用的全部 provider metadata 合计最大 512 MiB。
+- JSON 拒绝未知字段，`format` 必须是 `buckyos.aicc.provider-driver-metadata`，`schema_version` 必须是 `2`。
 - 输入中的 `revision_seq` 只是占位值；发布器依据历史自动赋值。
 - inbox 是完整期望状态。删除文件等同于计划下架该 provider。
 
@@ -49,3 +50,5 @@ AICC 固定从 `https://<host>/aicc/driver-metadata/index.json` 开始，沿 ind
 - `dry_run`：只给出计划，没有写发布数据。
 
 `added`、`changed`、`removed` 是本次差异。自动定时发布遇到删除会失败并保留当前线上版本，这是预期保护。
+
+从 schema v1 升级到 v2 时，发布器会把已有 provider 视为内容变更，保留原有全局历史并为 provider 分配更高 revision；不需要清空发布目录。

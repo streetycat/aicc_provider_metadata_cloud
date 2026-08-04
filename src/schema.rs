@@ -1,7 +1,8 @@
 use anyhow::{Result, bail};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub const METADATA_FORMAT: &str = "buckyos.aicc.provider-driver-metadata";
 pub const MANIFEST_FORMAT: &str = "buckyos.aicc.driver-metadata-manifest";
@@ -19,6 +20,10 @@ pub struct DriverMetadataDocument {
     pub revision_seq: u64,
     #[serde(default)]
     pub required_features: Vec<String>,
+    #[serde(default)]
+    pub origin_provider_aliases: BTreeMap<String, String>,
+    #[serde(default)]
+    pub origin_mappings: Vec<DriverOriginMapping>,
     #[serde(default)]
     pub models: Vec<DriverModelRule>,
     #[serde(default)]
@@ -54,6 +59,12 @@ pub struct DriverModelRule {
     pub capabilities: DriverCapabilitiesPatch,
     #[serde(default)]
     pub estimated_cost_usd: Option<f64>,
+    #[serde(default)]
+    pub input_token_usd: Option<f64>,
+    #[serde(default)]
+    pub output_token_usd: Option<f64>,
+    #[serde(default)]
+    pub cache_input_token_usd: Option<f64>,
     #[serde(default)]
     pub estimated_latency_ms: Option<u64>,
     #[serde(default)]
@@ -133,9 +144,49 @@ pub struct DriverCapabilitiesPatch {
 pub struct DriverModelVariant {
     pub name: String,
     #[serde(default)]
+    pub model_pattern: Option<String>,
+    #[serde(default)]
     pub mount_suffix: Option<String>,
     #[serde(default)]
     pub provider_options: Value,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DriverOriginMapping {
+    #[serde(default)]
+    pub mapping_key: String,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default, rename = "match")]
+    pub match_rule: DriverOriginMatch,
+    #[serde(default)]
+    pub transforms: DriverOriginTransforms,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DriverOriginMatch {
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub regex: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DriverOriginTransforms {
+    #[serde(default)]
+    pub driver: Vec<DriverOriginTransform>,
+    #[serde(default)]
+    pub model: Vec<DriverOriginTransform>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DriverOriginTransform {
+    #[serde(default)]
+    pub op: String,
+    #[serde(default)]
+    pub table: Option<String>,
+    #[serde(default)]
+    pub on_missing: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -210,7 +261,7 @@ pub fn validate_metadata(document: &DriverMetadataDocument) -> Result<()> {
     if document.format != METADATA_FORMAT {
         bail!("unsupported provider metadata format");
     }
-    if document.schema_version != 1 {
+    if document.schema_version != 2 {
         bail!(
             "unsupported provider metadata schema_version {}",
             document.schema_version
@@ -219,6 +270,19 @@ pub fn validate_metadata(document: &DriverMetadataDocument) -> Result<()> {
     validate_driver_name(&document.provider_driver)?;
     if !document.required_features.is_empty() {
         bail!("provider metadata requires unsupported features");
+    }
+    for (alias, driver) in &document.origin_provider_aliases {
+        trimmed(alias, "origin_provider_aliases key")?;
+        trimmed(driver, "origin_provider_aliases value")?;
+    }
+    let mut mapping_keys = HashSet::new();
+    for (index, mapping) in document.origin_mappings.iter().enumerate() {
+        let location = format!("origin_mappings[{index}]");
+        trimmed(&mapping.mapping_key, &format!("{location}.mapping_key"))?;
+        if !mapping_keys.insert(mapping.mapping_key.to_ascii_lowercase()) {
+            bail!("duplicate origin mapping key '{}'", mapping.mapping_key);
+        }
+        validate_origin_mapping(mapping, &location)?;
     }
     let mut ids = HashSet::new();
     for (index, rule) in document.models.iter().enumerate() {
@@ -310,6 +374,53 @@ pub fn validate_metadata(document: &DriverMetadataDocument) -> Result<()> {
             &rule.auto_mounts,
             &format!("version_rules[{index}].auto_mounts"),
         )?;
+        validate_capabilities(&rule.capabilities, &format!("version_rules[{index}]"))?;
+    }
+    Ok(())
+}
+
+fn validate_origin_mapping(mapping: &DriverOriginMapping, location: &str) -> Result<()> {
+    if mapping.match_rule.source != "provider_model_id" {
+        bail!("{location}.match.source is unsupported");
+    }
+    trimmed(
+        &mapping.match_rule.regex,
+        &format!("{location}.match.regex"),
+    )?;
+    let regex = Regex::new(&mapping.match_rule.regex)
+        .map_err(|err| anyhow::anyhow!("{location}.match.regex is invalid: {err}"))?;
+    let capture_names = regex.capture_names().flatten().collect::<HashSet<_>>();
+    if !capture_names.contains("driver") || !capture_names.contains("model") {
+        bail!("{location}.match.regex must define driver and model captures");
+    }
+    validate_origin_transforms(
+        &mapping.transforms.driver,
+        &format!("{location}.transforms.driver"),
+    )?;
+    validate_origin_transforms(
+        &mapping.transforms.model,
+        &format!("{location}.transforms.model"),
+    )
+}
+
+fn validate_origin_transforms(values: &[DriverOriginTransform], location: &str) -> Result<()> {
+    for (index, transform) in values.iter().enumerate() {
+        let item = format!("{location}[{index}]");
+        match transform.op.as_str() {
+            "trim" | "lowercase" => {
+                if transform.table.is_some() || transform.on_missing.is_some() {
+                    bail!("{item} has unsupported options");
+                }
+            }
+            "alias" => {
+                if transform.table.as_deref() != Some("origin_provider_aliases")
+                    || transform.on_missing.as_deref().unwrap_or("keep") != "keep"
+                {
+                    bail!("{item} has unsupported alias options");
+                }
+            }
+            _ => bail!("{item}.op is unsupported"),
+        }
     }
     Ok(())
 }
@@ -381,17 +492,22 @@ fn validate_rule(rule: &DriverModelRule, location: &str) -> Result<()> {
     {
         bail!("{location}.estimated_cost_usd is invalid");
     }
+    for (name, value) in [
+        ("input_token_usd", rule.input_token_usd),
+        ("output_token_usd", rule.output_token_usd),
+        ("cache_input_token_usd", rule.cache_input_token_usd),
+    ] {
+        if value.is_some_and(|value| !value.is_finite() || value < 0.0) {
+            bail!("{location}.{name} is invalid");
+        }
+    }
     if rule
         .quality_score
         .is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value))
     {
         bail!("{location}.quality_score is invalid");
     }
-    if rule.capabilities.max_context_tokens == Some(0)
-        || rule.capabilities.max_output_tokens == Some(0)
-    {
-        bail!("{location}.capability token limits must be positive");
-    }
+    validate_capabilities(&rule.capabilities, location)?;
     if let Some(value) = rule.latency_class.as_deref()
         && !["fast", "normal", "slow", "unknown"].contains(&value)
     {
@@ -401,6 +517,13 @@ fn validate_rule(rule: &DriverModelRule, location: &str) -> Result<()> {
         && !["low", "medium", "high", "unknown"].contains(&value)
     {
         bail!("{location}.cost_class is invalid");
+    }
+    Ok(())
+}
+
+fn validate_capabilities(capabilities: &DriverCapabilitiesPatch, location: &str) -> Result<()> {
+    if capabilities.max_context_tokens == Some(0) || capabilities.max_output_tokens == Some(0) {
+        bail!("{location}.capability token limits must be positive");
     }
     Ok(())
 }
@@ -428,4 +551,96 @@ fn string_list(values: &[String], location: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_schema_v2_extended_fields() {
+        let document: DriverMetadataDocument = serde_json::from_value(serde_json::json!({
+            "format": METADATA_FORMAT,
+            "schema_version": 2,
+            "schema_revision": 0,
+            "provider_driver": "openrouter",
+            "revision_seq": 1,
+            "required_features": [],
+            "origin_provider_aliases": {"google": "google-gemini"},
+            "origin_mappings": [{
+                "mapping_key": "provider-path",
+                "priority": 100,
+                "match": {
+                    "source": "provider_model_id",
+                    "regex": "^(?<driver>[^/]+)/(?<model>.+)$"
+                },
+                "transforms": {
+                    "driver": [
+                        {"op": "lowercase"},
+                        {
+                            "op": "alias",
+                            "table": "origin_provider_aliases",
+                            "on_missing": "keep"
+                        }
+                    ],
+                    "model": [{"op": "trim"}]
+                }
+            }],
+            "models": [{
+                "id": "openai/gpt-test",
+                "input_token_usd": 0.000001,
+                "output_token_usd": 0.000002,
+                "cache_input_token_usd": 0.0000005
+            }],
+            "patterns": [],
+            "defaults": {},
+            "variants": [{
+                "name": "reasoning.high",
+                "model_pattern": "openai/*",
+                "mount_suffix": "reasoning-high",
+                "provider_options": {"reasoning": {"effort": "high"}}
+            }],
+            "version_rules": []
+        }))
+        .unwrap();
+
+        validate_metadata(&document).unwrap();
+    }
+
+    #[test]
+    fn rejects_schema_v1() {
+        let document = DriverMetadataDocument {
+            format: METADATA_FORMAT.to_string(),
+            schema_version: 1,
+            provider_driver: "openai".to_string(),
+            revision_seq: 1,
+            ..Default::default()
+        };
+
+        assert!(validate_metadata(&document).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_v2_origin_mapping_and_pricing() {
+        let mut document = DriverMetadataDocument {
+            format: METADATA_FORMAT.to_string(),
+            schema_version: 2,
+            provider_driver: "openrouter".to_string(),
+            revision_seq: 1,
+            ..Default::default()
+        };
+        document.origin_mappings.push(DriverOriginMapping {
+            mapping_key: "broken".to_string(),
+            match_rule: DriverOriginMatch {
+                source: "provider_model_id".to_string(),
+                regex: "^(?<driver>[^/]+)$".to_string(),
+            },
+            ..Default::default()
+        });
+        assert!(validate_metadata(&document).is_err());
+
+        document.origin_mappings.clear();
+        document.defaults.input_token_usd = Some(-1.0);
+        assert!(validate_metadata(&document).is_err());
+    }
 }

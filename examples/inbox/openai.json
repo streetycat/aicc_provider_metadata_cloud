@@ -1,6 +1,6 @@
 {
   "format": "buckyos.aicc.provider-driver-metadata",
-  "schema_version": 1,
+  "schema_version": 2,
   "schema_revision": 0,
   "provider_driver": "openai",
   "revision_seq": 1,
