@@ -16,14 +16,15 @@ bash -n "$script_dir/create-standalone-cloud-bundle.sh"
 bash -n "$script_dir/install-standalone-cloud-bundle.sh"
 
 bash "$script_dir/create-standalone-cloud-bundle.sh" \
-  --host metadata.test.buckyos.io \
+  --host metadata-cloud.test \
+  --aicc-zone-host test.buckyos.io \
   --output "$test_root/lan" \
   --tls-mode lan-ca
 
 openssl verify -CAfile "$test_root/lan/tls/lan-ca.crt" \
   "$test_root/lan/tls/fullchain.pem" >/dev/null
 openssl x509 -in "$test_root/lan/tls/fullchain.pem" -noout \
-  -ext subjectAltName | grep -Fq 'DNS:metadata.test.buckyos.io'
+  -ext subjectAltName | grep -Fq 'DNS:metadata-cloud.test'
 
 public_x="$({ openssl pkey \
   -in "$test_root/lan/private/zone-publish.pem" \
@@ -39,7 +40,8 @@ if command -v python3 >/dev/null 2>&1 && python3 --version >/dev/null 2>&1; then
 fi
 
 if bash "$script_dir/create-standalone-cloud-bundle.sh" \
-  --host metadata.test.buckyos.io \
+  --host metadata-cloud.test \
+  --aicc-zone-host test.buckyos.io \
   --output "$test_root/lan" \
   --tls-mode lan-ca >/dev/null 2>&1; then
   printf '%s\n' 'generator unexpectedly overwrote an existing bundle' >&2
@@ -48,6 +50,7 @@ fi
 
 bash "$script_dir/create-standalone-cloud-bundle.sh" \
   --host metadata.example.com \
+  --aicc-zone-host client.example.net \
   --output "$test_root/acme" \
   --tls-mode acme \
   --acme-email admin@example.com
@@ -60,7 +63,7 @@ grep -Fq 'host: metadata.example.com' \
 grep -Fq 'challenge_type: tls-alpn-01' \
   "$test_root/acme/config/cyfs-gateway.yaml"
 grep -Fq 'hosts:' "$test_root/lan/config/cyfs-gateway.yaml"
-grep -Fq 'host: metadata.test.buckyos.io' \
+grep -Fq 'host: metadata-cloud.test' \
   "$test_root/lan/config/cyfs-gateway.yaml"
 grep -Fq -- '- metadata.example.com' \
   "$test_root/acme/config/cyfs-gateway.yaml"
@@ -76,6 +79,15 @@ if bash "$script_dir/create-standalone-cloud-bundle.sh" \
   --tls-mode acme \
   --acme-email invalid >/dev/null 2>&1; then
   printf '%s\n' 'generator unexpectedly accepted invalid input' >&2
+  exit 1
+fi
+
+if bash "$script_dir/create-standalone-cloud-bundle.sh" \
+  --host metadata.test.buckyos.io \
+  --aicc-zone-host test.buckyos.io \
+  --output "$test_root/in-zone" \
+  --tls-mode lan-ca >/dev/null 2>&1; then
+  printf '%s\n' 'generator unexpectedly accepted a cloud host inside the AICC Zone' >&2
   exit 1
 fi
 

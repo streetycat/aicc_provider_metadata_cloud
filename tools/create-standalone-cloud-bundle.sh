@@ -9,6 +9,7 @@ Usage:
 Options:
   --tls-mode lan-ca|acme   TLS mode (default: lan-ca)
   --acme-email EMAIL      Required when --tls-mode acme is used
+  --aicc-zone-host HOST   Reject a cloud host inside this BuckyOS Zone
   --help                  Show this help
 
 Run this tool on a machine controlled by the operator. DIR must not exist.
@@ -43,6 +44,7 @@ host=''
 output_dir=''
 tls_mode='lan-ca'
 acme_email=''
+aicc_zone_host=''
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -66,6 +68,11 @@ while [[ $# -gt 0 ]]; do
       acme_email="$2"
       shift 2
       ;;
+    --aicc-zone-host)
+      [[ $# -ge 2 ]] || die "--aicc-zone-host requires a value"
+      aicc_zone_host="$2"
+      shift 2
+      ;;
     --help|-h)
       usage
       exit 0
@@ -86,6 +93,12 @@ if [[ "$tls_mode" == 'acme' ]]; then
 fi
 
 validate_host "$host"
+if [[ -n "$aicc_zone_host" ]]; then
+  validate_host "$aicc_zone_host"
+  if [[ "$host" == "$aicc_zone_host" || "$host" == *."$aicc_zone_host" ]]; then
+    die "cloud host must not be the AICC Zone host or one of its subdomains"
+  fi
+fi
 require_command openssl
 require_command tail
 require_command tr
@@ -337,6 +350,7 @@ Standalone provider metadata cloud bundle
 Host: $host
 DID:  $did
 TLS:  $tls_mode
+AICC Zone host: ${aicc_zone_host:-not specified}
 
 The cloud host does not need BuckyOS activation or a BuckyOS user/device.
 Run install-standalone-cloud-bundle.sh as root on the Ubuntu cloud host.

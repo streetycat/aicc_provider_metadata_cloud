@@ -1,22 +1,22 @@
 # 独立 did:web Cloud 部署
 
-这是推荐的 cloud 部署方式。AICC 客户端可以继续使用 BuckyOS `dev` 环境的 `test.buckyos.io`，cloud 使用另一个域名，例如 `metadata.test.buckyos.io`。cloud 不安装或激活 BuckyOS，不创建 BuckyOS 用户、设备或 OOD。
+这是推荐的 cloud 部署方式。AICC 客户端可以继续使用 BuckyOS `dev` 环境的 `test.buckyos.io`，cloud 使用不属于该 Zone 命名空间的域名，例如局域网测试使用 `metadata-cloud.test`。cloud 不安装或激活 BuckyOS，不创建 BuckyOS 用户、设备或 OOD。
 
 ```text
 AICC/BuckyOS VM                         Metadata cloud VM
-test.buckyos.io                        metadata.test.buckyos.io
+test.buckyos.io                        metadata-cloud.test
 完整 BuckyOS Zone                      独立 did:web 身份
                                        常驻进程只有 cyfs-gateway
 ```
 
-cloud 通过 HTTPS 静态提供 `/.well-known/did.json`。AICC 的 NameClient 根据实际下载 host 读取该 Zone Document，取得 `#main_key`，检查其具有 `zone:publish`，再验证 PathObject。该身份不依赖 AICC 所在 Zone，也不需要 BNS/SN 发布。
+cloud 通过 HTTPS 静态提供 `/.well-known/did.json`。AICC 的 NameClient 根据实际下载 host 读取该 Zone Document，取得 `#main_key`，检查其具有 `zone:publish`，再验证 PathObject。该身份不依赖 AICC 所在 Zone，也不需要 BNS/SN 发布。cloud host 不能等于 AICC Zone host，也不能是它的子域名；Zone resolver 对自身命名空间的 Missing 是权威结果，不会回退到独立 `did:web` 文档。
 
 ## 1. 准备域名和机器
 
 示例：
 
 - AICC 客户端域名：`test.buckyos.io`，保持原有解析；
-- cloud 域名：`metadata.test.buckyos.io`，解析到 cloud VM；
+- cloud 域名：`metadata-cloud.test`，解析到 cloud VM；
 - cloud VM：Ubuntu 24.04，开放 TCP 443；
 - 局域网测试使用本地 CA，公网使用 ACME。
 
@@ -25,7 +25,7 @@ cloud 通过 HTTPS 静态提供 `/.well-known/did.json`。AICC 的 NameClient �
 没有局域网 DNS 时，只在需要访问 cloud 的机器上添加：
 
 ```text
-192.168.1.50 metadata.test.buckyos.io
+192.168.1.50 metadata-cloud.test
 ```
 
 ## 2. 取得独立工具
@@ -47,7 +47,8 @@ tools/install-standalone-cloud-bundle.sh
 chmod +x create-standalone-cloud-bundle.sh install-standalone-cloud-bundle.sh
 
 ./create-standalone-cloud-bundle.sh \
-  --host metadata.test.buckyos.io \
+  --host metadata-cloud.test \
+  --aicc-zone-host test.buckyos.io \
   --output "$HOME/provider-metadata-cloud-bundle" \
   --tls-mode lan-ca
 ```
@@ -159,7 +160,7 @@ sudo update-ca-certificates
 AICC metadata source URL：
 
 ```text
-https://metadata.test.buckyos.io/aicc/driver-metadata/index.json
+https://metadata-cloud.test/aicc/driver-metadata/index.json
 ```
 
 重启使用系统 CA 的 AICC 服务后再验收。不能使用 `curl -k` 代替 CA 安装。
@@ -167,14 +168,14 @@ https://metadata.test.buckyos.io/aicc/driver-metadata/index.json
 ## 8. 验收
 
 ```bash
-curl -fsS https://metadata.test.buckyos.io/.well-known/did.json
-curl -fsS https://metadata.test.buckyos.io/aicc/driver-metadata/index.json
-curl -fsSI https://metadata.test.buckyos.io/aicc/driver-metadata/index.json
+curl -fsS https://metadata-cloud.test/.well-known/did.json
+curl -fsS https://metadata-cloud.test/aicc/driver-metadata/index.json
+curl -fsSI https://metadata-cloud.test/aicc/driver-metadata/index.json
 ```
 
 应确认：
 
-- `did.json` 的 `id` 是 `did:web:metadata.test.buckyos.io`；
+- `did.json` 的 `id` 是 `did:web:metadata-cloud.test`；
 - `keyScope.zone:publish` 包含 `#main_key`；
 - index 响应包含 `cyfs-path-obj` 和 `cyfs-obj-id`；
 - AICC 完成严格 NDN 下载，而不只是 curl 成功。
