@@ -163,7 +163,10 @@ cat >"$output_dir/config/config.json" <<EOF
   "store_layout_path": "/etc/provider-metadata-cloud/store_layout.json",
   "store_dir": "/var/lib/provider-metadata-cloud/named-store",
   "signing_key_path": "/etc/provider-metadata-cloud/zone-publish.pem",
-  "signing_kid": "#main_key"
+  "signing_kid": "$did#main_key",
+  "publisher": "$did",
+  "channel": "stable",
+  "snapshot_exp_days": 30
 }
 EOF
 
@@ -361,7 +364,7 @@ tls/lan-ca.crt into every AICC client's system trust store; never copy
 tls/lan-ca.key to clients.
 
 AICC source URL:
-https://$host/aicc/driver-metadata/index.json
+https://$host
 EOF
 
 chmod 600 "$private_key"
@@ -376,4 +379,5 @@ fi
 
 printf 'created standalone cloud bundle: %s\n' "$output_dir"
 printf 'DID document: https://%s/.well-known/did.json\n' "$host"
-printf 'AICC source: https://%s/aicc/driver-metadata/index.json\n' "$host"
+printf 'AICC source root: https://%s\n' "$host"
+printf 'AICC snapshot: https://%s/aicc/stable/snapshot.jwt\n' "$host"

@@ -1,38 +1,40 @@
 # Provider Metadata Cloud
 
-这是一个独立的 AICC `provider driver metadata` 发布工程。管理员只维护 `inbox/` 中的一组 JSON；发布器负责校验、分配修订号、生成 manifest/index、写入 NDN NamedStore，并为语义路径签发 PathObject。cyfs-gateway 只读取发布结果并提供 HTTPS 服务。
+这是 AICC `config_feed` 元数据源的独立发布工程，协议与 BuckyOS `config_feed` 客户端对齐。管理员维护 `inbox/` 下的五类 AICC metadata；发布器维护每项 `iat`，生成 JCS item、Ed25519 签名的 `snapshot.jwt`，并让 cyfs-gateway 通过 HTTPS 提供普通文件。
 
-当前不包含 metadata 编辑器，也不要求修改 BuckyOS 或 cyfs-gateway 源码。
+客户端订阅源根 URL（例如 `https://aimeta.example.com`），实际入口为 `/aicc/stable/snapshot.jwt`。发布者 DID、公钥和信任值由客户端的 `system/publisher_trust` 管理。
 
-## 文档入口
+## 文档
 
-- Ubuntu 公网正式部署与日常发布：[docs/ubuntu-deployment.md](docs/ubuntu-deployment.md)
-- Ubuntu 局域网虚拟机测试：[docs/lan-vm-testing.md](docs/lan-vm-testing.md)
-- 推荐的独立 `did:web` cloud 部署与运营交接：[docs/standalone-did-web-deployment.md](docs/standalone-did-web-deployment.md)
-- NDN 发布密钥生成与 Zone Document 登记：[docs/publishing-identity.md](docs/publishing-identity.md)
-- 架构、身份与故障恢复：[docs/architecture.md](docs/architecture.md)
-- 输入和发布协议：[docs/protocol.md](docs/protocol.md)
-- 可复制的部署模板：[deploy/](deploy/)
-- 当前 OpenAI metadata 示例：[examples/inbox/openai.json](examples/inbox/openai.json)
-- 可独立复制使用的初始化工具：[tools/](tools/)
+- 协议、目录和发布流程：[docs/protocol.md](docs/protocol.md)
+- 豆包 Agent Plan 发布测试示例：[examples/inbox/](examples/inbox/)
+- 架构与恢复：[docs/architecture.md](docs/architecture.md)
+- Ubuntu 部署：[docs/ubuntu-deployment.md](docs/ubuntu-deployment.md)
+- 部署模板：[deploy/](deploy/)
 
-## 日常命令
+## 初始化
 
 ```bash
-sudo -u provider-metadata provider-metadata-cloud \
-  --config /etc/provider-metadata-cloud/config.json validate
-
-sudo -u provider-metadata provider-metadata-cloud \
-  --config /etc/provider-metadata-cloud/config.json publish --dry-run
-
-sudo -u provider-metadata provider-metadata-cloud \
-  --config /etc/provider-metadata-cloud/config.json publish
-
-sudo -u provider-metadata provider-metadata-cloud \
-  --config /etc/provider-metadata-cloud/config.json status
+provider-metadata-cloud --config /etc/provider-metadata-cloud/config.json init \
+  --host aimeta.example.com \
+  --publisher did:web:example.com \
+  --signing-key-path /etc/provider-metadata-cloud/feed.pem \
+  --signing-kid 'did:web:example.com#feed-1'
 ```
 
-`inbox/` 是完整集合，不是增量目录。缺少已有 provider 文件代表删除，发布器会拒绝，必须人工确认后增加 `--allow-delete`。
+`init` 创建与 AICC 客户端相同的 `feed.layout.json` 和五个内容目录。可将 BuckyOS `src/frame/aicc/driver_metadata/` 作为起点。
+
+## 日常发布
+
+```bash
+provider-metadata-cloud --config /etc/provider-metadata-cloud/config.json lock
+provider-metadata-cloud --config /etc/provider-metadata-cloud/config.json validate
+provider-metadata-cloud --config /etc/provider-metadata-cloud/config.json publish --dry-run
+provider-metadata-cloud --config /etc/provider-metadata-cloud/config.json publish
+provider-metadata-cloud --config /etc/provider-metadata-cloud/config.json status
+```
+
+`inbox/` 是完整集合。缺少已发布 item 表示删除，必须增加 `--allow-delete`。即使内容不变，也应在快照过期前再次 `publish`；此时结果为 `renewed`，item 的 `iat` 保持不变。
 
 ## 开发验证
 

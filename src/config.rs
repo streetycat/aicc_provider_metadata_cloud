@@ -17,6 +17,11 @@ pub struct AppConfig {
     pub store_dir: PathBuf,
     pub signing_key_path: PathBuf,
     pub signing_kid: String,
+    pub publisher: String,
+    #[serde(default = "default_channel")]
+    pub channel: String,
+    #[serde(default = "default_exp_days")]
+    pub snapshot_exp_days: u64,
 }
 
 impl AppConfig {
@@ -26,6 +31,8 @@ impl AppConfig {
         host: String,
         signing_key_path: PathBuf,
         signing_kid: String,
+        publisher: String,
+        channel: String,
     ) -> Result<Self> {
         let config_path = absolute_from_current(config_path.to_path_buf())?;
         let base = config_path
@@ -50,6 +57,9 @@ impl AppConfig {
             store_dir: data_dir.join("named-store"),
             signing_key_path,
             signing_kid,
+            publisher,
+            channel,
+            snapshot_exp_days: default_exp_days(),
         };
         config.validate_values()?;
         Ok(config)
@@ -100,8 +110,26 @@ impl AppConfig {
             std::fs::create_dir_all(path)
                 .with_context(|| format!("create directory {}", path.display()))?;
         }
-        std::fs::create_dir_all(self.publish_dir.join("aicc/driver-metadata/v1/providers"))?;
+        for kind in [
+            "models",
+            "providers",
+            "pricing",
+            "known-providers",
+            "logical-tree",
+        ] {
+            std::fs::create_dir_all(self.inbox_dir.join(kind))?;
+        }
+        std::fs::create_dir_all(self.publish_dir.join("aicc/items"))?;
+        std::fs::create_dir_all(self.publish_dir.join("aicc").join(&self.channel))?;
         Ok(())
+    }
+
+    pub fn write_feed_layout(&self) -> Result<()> {
+        let path = self.inbox_dir.join("feed.layout.json");
+        if path.exists() {
+            return Ok(());
+        }
+        write_new_or_replace(&path, include_bytes!("../assets/feed.layout.json"))
     }
 
     pub fn validate_runtime(&self) -> Result<()> {
@@ -120,7 +148,11 @@ impl AppConfig {
     }
 
     pub fn source_url(&self) -> String {
-        format!("https://{}/aicc/driver-metadata/index.json", self.host)
+        format!("https://{}", self.host)
+    }
+
+    pub fn snapshot_url(&self) -> String {
+        format!("{}/aicc/{}/snapshot.jwt", self.source_url(), self.channel)
     }
 
     fn validate_values(&self) -> Result<()> {
@@ -141,8 +173,38 @@ impl AppConfig {
         if self.signing_kid.trim() != self.signing_kid || self.signing_kid.is_empty() {
             bail!("signing_kid must be a non-empty trimmed string");
         }
+        if !self.publisher.starts_with("did:") || self.publisher.trim() != self.publisher {
+            bail!("publisher must be a trimmed DID");
+        }
+        valid_feed_name("channel", &self.channel)?;
+        if self.snapshot_exp_days == 0 {
+            bail!("snapshot_exp_days must be greater than zero");
+        }
         Ok(())
     }
+}
+
+fn valid_feed_name(what: &str, value: &str) -> Result<()> {
+    let valid = !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
+    if !valid {
+        bail!("{what} must be 1-64 characters of [a-z0-9_-]");
+    }
+    Ok(())
+}
+
+fn default_channel() -> String {
+    "stable".to_string()
+}
+fn default_exp_days() -> u64 {
+    30
 }
 
 fn absolute_from_current(value: PathBuf) -> Result<PathBuf> {

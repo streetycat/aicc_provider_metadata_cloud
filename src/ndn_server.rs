@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 async fn build(config: &AppConfig) -> Result<NdnDirServer> {
-    config.validate_runtime()?;
     let store = NamedDataMgr::get_store_mgr(&config.store_layout_path, &HashMap::new())
         .await
         .map_err(|err| anyhow::anyhow!(err.to_string()))?;

@@ -1,106 +1,80 @@
-use crate::config::AppConfig;
-use crate::ndn_server;
-use crate::schema::{
-    DriverMetadataDocument, INDEX_FORMAT, Index, IndexManifest, MANIFEST_FORMAT, Manifest,
-    ManifestFile, Tombstone, Track, validate_driver_name, validate_metadata,
-};
+use crate::{config::AppConfig, ndn_server};
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+use config_feed::publish::{build_folder, check_lock, sign_folder};
+use config_feed::{FeedItem, ItemKey, SnapshotClaims, decode_snapshot_unverified, system_clock};
+use jsonwebtoken::EncodingKey;
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-const MAX_PROVIDER_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-const MAX_MANIFEST_METADATA_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_PROVIDERS: usize = 1024;
-const MIN_NDN_LOCAL_LINK_BYTES: usize = 12 * 1024;
+#[derive(Debug, Serialize)]
+pub struct ItemSummary {
+    pub kind: String,
+    pub id: String,
+    pub schema_version: u32,
+    pub iat: u64,
+    pub obj_id: String,
+}
 
-#[derive(Clone)]
-pub struct InboxDocument {
-    pub document: DriverMetadataDocument,
+#[derive(Debug, Serialize)]
+pub struct LockResult {
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct PublishResult {
     pub outcome: String,
-    pub revision_seq: u64,
+    pub snapshot_iat: Option<u64>,
+    pub snapshot_exp: Option<u64>,
     pub added: Vec<String>,
     pub changed: Vec<String>,
     pub removed: Vec<String>,
     pub source_url: String,
+    pub snapshot_url: String,
+    pub items: usize,
 }
 
 #[derive(Debug, Serialize)]
 pub struct Status {
     pub initialized: bool,
     pub source_url: String,
-    pub index_revision_seq: u64,
-    pub manifest_revision_seq: u64,
-    pub providers: Vec<StatusProvider>,
-    pub tombstones: Vec<Tombstone>,
+    pub snapshot_url: String,
+    pub publisher: Option<String>,
+    pub namespace: Option<String>,
+    pub channel: Option<String>,
+    pub snapshot_iat: Option<u64>,
+    pub snapshot_exp: Option<u64>,
+    pub expired: bool,
+    pub items: Vec<ItemSummary>,
 }
 
-#[derive(Debug, Serialize)]
-pub struct StatusProvider {
-    pub provider_driver: String,
-    pub revision_seq: u64,
-    pub obj_id: String,
-    pub path: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct Sidecar {
-    obj_id: String,
-    path_obj_jwt: Option<String>,
-    #[serde(flatten)]
-    other: BTreeMap<String, serde_json::Value>,
-}
-
-pub fn load_inbox(config: &AppConfig) -> Result<BTreeMap<String, InboxDocument>> {
+pub fn validate(config: &AppConfig) -> Result<Vec<ItemSummary>> {
     config.create_layout()?;
-    let mut documents = BTreeMap::new();
-    for entry in std::fs::read_dir(&config.inbox_dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if !entry.file_type()?.is_file() {
-            continue;
-        }
-        if path.extension().and_then(|value| value.to_str()) != Some("json") {
-            continue;
-        }
-        let size = entry.metadata()?.len();
-        if size > MAX_PROVIDER_BYTES {
-            bail!("inbox file exceeds 64 MiB: {}", path.display());
-        }
-        let stem = path
-            .file_stem()
-            .and_then(|value| value.to_str())
-            .ok_or_else(|| anyhow::anyhow!("invalid inbox filename: {}", path.display()))?;
-        validate_driver_name(stem)?;
-        let bytes = std::fs::read(&path)?;
-        let document: DriverMetadataDocument = serde_json::from_slice(&bytes)
-            .with_context(|| format!("parse provider metadata {}", path.display()))?;
-        validate_metadata(&document)
-            .with_context(|| format!("validate provider metadata {}", path.display()))?;
-        if document.provider_driver != stem {
-            bail!(
-                "{} provider_driver '{}' does not match filename '{}'",
-                path.display(),
-                document.provider_driver,
-                stem
-            );
-        }
-        documents.insert(stem.to_string(), InboxDocument { document });
+    check_lock(&config.inbox_dir).map_err(|problems| anyhow::anyhow!(problems.join("\n")))?;
+    let (layout, items) = config_feed::publish::items_from_dir(&config.inbox_dir)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    if layout.namespace != "aicc" {
+        bail!("feed namespace must be `aicc`, got `{}`", layout.namespace);
     }
-    if documents.len() > MAX_PROVIDERS {
-        bail!("inbox contains more than {MAX_PROVIDERS} provider files");
+    if items.is_empty() {
+        bail!("AICC feed contains no metadata items");
     }
-    if documents.is_empty() {
-        bail!("inbox contains no provider metadata JSON files");
-    }
-    Ok(documents)
+    Ok(items.iter().map(item_summary).collect())
+}
+
+pub fn update_lock(config: &AppConfig) -> Result<LockResult> {
+    config.create_layout()?;
+    let changes = config_feed::publish::update_lock(&config.inbox_dir, now())
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    Ok(LockResult {
+        added: keys(&changes.added),
+        changed: keys(&changes.changed),
+        removed: keys(&changes.removed),
+    })
 }
 
 pub async fn publish(
@@ -110,477 +84,221 @@ pub async fn publish(
 ) -> Result<PublishResult> {
     config.validate_runtime()?;
     let _lock = PublishLock::acquire(&config.state_dir)?;
-    let inbox = load_inbox(config)?;
+    let desired = validate(config)?;
     let current = load_current(config)?;
-    let current_files = current
-        .as_ref()
-        .map(|value| {
-            value
-                .manifest
-                .files
-                .iter()
-                .map(|file| (file.provider_driver.clone(), file.clone()))
-                .collect::<BTreeMap<_, _>>()
-        })
-        .unwrap_or_default();
-    let current_tombstones = current
-        .as_ref()
-        .map(|value| {
-            value
-                .manifest
-                .tombstones
-                .iter()
-                .map(|item| (item.provider_driver.clone(), item.revision_seq))
-                .collect::<BTreeMap<_, _>>()
-        })
-        .unwrap_or_default();
-
-    let desired = inbox.keys().cloned().collect::<BTreeSet<_>>();
-    let existing = current_files.keys().cloned().collect::<BTreeSet<_>>();
-    let removed = existing.difference(&desired).cloned().collect::<Vec<_>>();
+    let (added, changed, removed) = diff(&desired, current.as_ref());
     if !removed.is_empty() && !allow_delete {
         bail!(
-            "publishing would remove providers: {}; inspect the inbox and pass --allow-delete to confirm",
+            "publishing would remove items: {}; pass --allow-delete to confirm",
             removed.join(", ")
         );
     }
-
-    let mut added = Vec::new();
-    let mut changed = Vec::new();
-    let mut planned_documents = BTreeMap::new();
-    for (driver, input) in &inbox {
-        let previous = current_files.get(driver);
-        let comparison_revision = previous.map(|file| file.revision_seq).unwrap_or(1);
-        let mut comparison = input.document.clone();
-        comparison.revision_seq = comparison_revision;
-        let unchanged = previous
-            .filter(|file| file.schema_version == comparison.schema_version)
-            .map(|file| load_published_document(config, file))
-            .transpose()?
-            .is_some_and(|published| documents_equal(&comparison, &published));
-        let revision = if unchanged {
-            comparison_revision
-        } else if let Some(previous) = previous {
-            changed.push(driver.clone());
-            previous
-                .revision_seq
-                .checked_add(1)
-                .ok_or_else(|| anyhow::anyhow!("provider revision overflow for {driver}"))?
-        } else {
-            added.push(driver.clone());
-            current_tombstones
-                .get(driver)
-                .copied()
-                .unwrap_or(0)
-                .checked_add(1)
-                .ok_or_else(|| anyhow::anyhow!("provider revision overflow for {driver}"))?
-        };
-        let mut document = input.document.clone();
-        document.revision_seq = revision;
-        planned_documents.insert(driver.clone(), (document, unchanged));
-    }
-
-    if added.is_empty() && changed.is_empty() && removed.is_empty() {
-        let revision = current
-            .as_ref()
-            .map(|value| value.manifest.revision_seq)
-            .unwrap_or(0);
-        return Ok(PublishResult {
-            outcome: "unchanged".to_string(),
-            revision_seq: revision,
-            added,
-            changed,
-            removed,
-            source_url: config.source_url(),
-        });
-    }
-
-    validate_metadata_budget(&planned_documents)?;
-
-    let next_revision = current
-        .as_ref()
-        .map(|value| value.index.index_revision_seq)
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or_else(|| anyhow::anyhow!("index revision overflow"))?;
-
     if dry_run {
-        return Ok(PublishResult {
-            outcome: "dry_run".to_string(),
-            revision_seq: next_revision,
-            added,
-            changed,
-            removed,
+        return Ok(result(
+            "dry_run",
+            current.as_ref().map(|v| v.iat),
+            current.as_ref().map(|v| v.exp),
+            (added, changed, removed),
+            config,
+            desired.len(),
+        ));
+    }
+    let build = build_folder(&config.inbox_dir, &config.channel, &config.publish_dir)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    if build.namespace != "aicc" {
+        bail!("refusing to publish namespace `{}`", build.namespace);
+    }
+    let key_bytes = std::fs::read(&config.signing_key_path)
+        .with_context(|| format!("read signing key {}", config.signing_key_path.display()))?;
+    let key = EncodingKey::from_ed_pem(&key_bytes)
+        .context("signing key is not an Ed25519 PEM private key")?;
+    let signed = sign_folder(
+        &config.publish_dir,
+        "aicc",
+        &config.channel,
+        &key,
+        &config.signing_kid,
+        &config.publisher,
+        config.snapshot_exp_days,
+        now(),
+    )
+    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    pad_for_local_link(&signed.snapshot)?;
+    // cyfs-dir sidecars are transport artifacts; clients verify the plain JWT/JSON objects.
+    ndn_server::objectify(config).await?;
+    let outcome = if added.is_empty() && changed.is_empty() && removed.is_empty() {
+        "renewed"
+    } else {
+        "published"
+    };
+    Ok(result(
+        outcome,
+        Some(signed.iat),
+        Some(signed.exp),
+        (added, changed, removed),
+        config,
+        signed.items,
+    ))
+}
+
+pub fn status(config: &AppConfig) -> Result<Status> {
+    let Some(claims) = load_current(config)? else {
+        return Ok(Status {
+            initialized: false,
             source_url: config.source_url(),
+            snapshot_url: config.snapshot_url(),
+            publisher: None,
+            namespace: None,
+            channel: None,
+            snapshot_iat: None,
+            snapshot_exp: None,
+            expired: false,
+            items: vec![],
         });
-    }
-
-    let providers_dir = config.publish_dir.join("aicc/driver-metadata/v1/providers");
-    std::fs::create_dir_all(&providers_dir)?;
-    let mut files = Vec::new();
-    for (driver, (document, unchanged)) in &planned_documents {
-        if *unchanged {
-            files.push(current_files[driver].clone());
-            continue;
-        }
-        let filename = format!("{}-{}.json", driver, document.revision_seq);
-        let path = providers_dir.join(&filename);
-        write_immutable_json(&path, document)?;
-    }
-
-    ndn_server::objectify(config).await?;
-
-    for (driver, (document, unchanged)) in &planned_documents {
-        if *unchanged {
-            continue;
-        }
-        let filename = format!("{}-{}.json", driver, document.revision_seq);
-        let path = providers_dir.join(&filename);
-        let obj_id = read_sidecar_obj_id(&path)?;
-        files.push(ManifestFile {
-            provider_driver: driver.clone(),
-            path: format!("v1/providers/{filename}"),
-            schema_version: document.schema_version,
-            revision_seq: document.revision_seq,
-            obj_id,
-        });
-    }
-    files.sort_by(|left, right| left.provider_driver.cmp(&right.provider_driver));
-
-    let mut tombstones = current_tombstones;
-    for driver in &removed {
-        let previous = current_files[driver].revision_seq;
-        let revision = previous
-            .max(tombstones.get(driver).copied().unwrap_or(0))
-            .checked_add(1)
-            .ok_or_else(|| anyhow::anyhow!("tombstone revision overflow for {driver}"))?;
-        tombstones.insert(driver.clone(), revision);
-    }
-    for driver in inbox.keys() {
-        tombstones.remove(driver);
-    }
-    let manifest = Manifest {
-        format: MANIFEST_FORMAT.to_string(),
-        protocol_version: 1,
-        protocol_revision: 0,
-        revision_seq: next_revision,
-        required_features: Vec::new(),
-        files,
-        tombstones: tombstones
-            .into_iter()
-            .map(|(provider_driver, revision_seq)| Tombstone {
-                provider_driver,
-                revision_seq,
-            })
-            .collect(),
     };
-    let manifest_name = format!("manifest-{next_revision}.json");
-    let manifest_path = config
-        .publish_dir
-        .join("aicc/driver-metadata/v1")
-        .join(&manifest_name);
-    if pretty_json(&manifest)?.len() as u64 > MAX_MANIFEST_BYTES {
-        bail!("metadata manifest exceeds 1 MiB");
-    }
-    write_immutable_json(&manifest_path, &manifest)?;
-    ndn_server::objectify(config).await?;
-    let manifest_obj_id = read_sidecar_obj_id(&manifest_path)?;
+    let items = claims
+        .items
+        .iter()
+        .map(|entry| ItemSummary {
+            kind: entry.kind.clone(),
+            id: entry.id.clone(),
+            schema_version: entry.schema_version,
+            iat: entry.iat,
+            obj_id: entry.obj_id.to_string(),
+        })
+        .collect();
+    Ok(Status {
+        initialized: true,
+        source_url: config.source_url(),
+        snapshot_url: config.snapshot_url(),
+        publisher: Some(claims.publisher),
+        namespace: Some(claims.namespace),
+        channel: Some(claims.channel),
+        snapshot_iat: Some(claims.iat),
+        snapshot_exp: Some(claims.exp),
+        expired: claims.exp <= now(),
+        items,
+    })
+}
 
-    let index = Index {
-        format: INDEX_FORMAT.to_string(),
-        index_version: 1,
-        index_revision: 0,
-        index_revision_seq: next_revision,
-        required_features: Vec::new(),
-        tracks: vec![Track {
-            protocol_version: 1,
-            protocol_revision: 0,
-            revision_seq: next_revision,
-            required_features: Vec::new(),
-            manifest: IndexManifest {
-                path: format!("v1/{manifest_name}"),
-                obj_id: manifest_obj_id,
-            },
-        }],
-    };
-    let index_path = config.publish_dir.join("aicc/driver-metadata/index.json");
-    write_replaceable_json(&index_path, &index)?;
-    ndn_server::objectify(config).await?;
-    let _ = read_sidecar_obj_id(&index_path)?;
-
-    Ok(PublishResult {
-        outcome: "published".to_string(),
-        revision_seq: next_revision,
+fn result(
+    outcome: &str,
+    iat: Option<u64>,
+    exp: Option<u64>,
+    changes: (Vec<String>, Vec<String>, Vec<String>),
+    config: &AppConfig,
+    items: usize,
+) -> PublishResult {
+    let (added, changed, removed) = changes;
+    PublishResult {
+        outcome: outcome.into(),
+        snapshot_iat: iat,
+        snapshot_exp: exp,
         added,
         changed,
         removed,
         source_url: config.source_url(),
-    })
+        snapshot_url: config.snapshot_url(),
+        items,
+    }
 }
 
-pub fn status(config: &AppConfig) -> Result<Status> {
-    let current = load_current(config)?;
-    let Some(current) = current else {
-        return Ok(Status {
-            initialized: false,
-            source_url: config.source_url(),
-            index_revision_seq: 0,
-            manifest_revision_seq: 0,
-            providers: Vec::new(),
-            tombstones: Vec::new(),
-        });
+fn load_current(config: &AppConfig) -> Result<Option<SnapshotClaims>> {
+    let path = config
+        .publish_dir
+        .join("aicc")
+        .join(&config.channel)
+        .join("snapshot.jwt");
+    let jwt = match std::fs::read_to_string(&path) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("read {}", path.display())),
     };
-    Ok(Status {
-        initialized: true,
-        source_url: config.source_url(),
-        index_revision_seq: current.index.index_revision_seq,
-        manifest_revision_seq: current.manifest.revision_seq,
-        providers: current
-            .manifest
-            .files
-            .into_iter()
-            .map(|file| StatusProvider {
-                provider_driver: file.provider_driver,
-                revision_seq: file.revision_seq,
-                obj_id: file.obj_id,
-                path: file.path,
-            })
-            .collect(),
-        tombstones: current.manifest.tombstones,
-    })
+    let (claims, _) = decode_snapshot_unverified(&jwt)
+        .map_err(|error| anyhow::anyhow!("parse current snapshot {}: {error}", path.display()))?;
+    if claims.namespace != "aicc" || claims.channel != config.channel {
+        bail!("current snapshot namespace/channel does not match configuration");
+    }
+    Ok(Some(claims))
 }
 
-struct CurrentPublication {
-    index: Index,
-    manifest: Manifest,
+fn item_summary(item: &FeedItem) -> ItemSummary {
+    ItemSummary {
+        kind: item.header.kind.clone(),
+        id: item.header.id.clone(),
+        schema_version: item.header.schema_version,
+        iat: item.header.iat,
+        obj_id: item.obj_id.to_string(),
+    }
 }
 
-fn load_current(config: &AppConfig) -> Result<Option<CurrentPublication>> {
-    let index_path = config.publish_dir.join("aicc/driver-metadata/index.json");
-    if !index_path.exists() {
-        return Ok(None);
-    }
-    let index: Index =
-        serde_json::from_slice(&std::fs::read(&index_path)?).context("parse current index")?;
-    if index.format != INDEX_FORMAT
-        || index.index_version != 1
-        || !index.required_features.is_empty()
-        || index.tracks.len() != 1
-    {
-        bail!("current index is incompatible or damaged");
-    }
-    let track = &index.tracks[0];
-    if track.protocol_version != 1 || track.revision_seq != index.index_revision_seq {
-        bail!("current index track is inconsistent");
-    }
-    let manifest_path = safe_public_path(config, &track.manifest.path)?;
-    let manifest: Manifest = serde_json::from_slice(&std::fs::read(&manifest_path)?)
-        .context("parse current manifest")?;
-    if manifest.format != MANIFEST_FORMAT
-        || manifest.protocol_version != 1
-        || manifest.revision_seq != track.revision_seq
-        || !manifest.required_features.is_empty()
-    {
-        bail!("current manifest is incompatible or damaged");
-    }
-    let sidecar_id = read_sidecar_obj_id(&manifest_path)?;
-    if sidecar_id != track.manifest.obj_id {
-        bail!("current manifest ObjectId does not match index");
-    }
-    Ok(Some(CurrentPublication { index, manifest }))
+fn diff(
+    desired: &[ItemSummary],
+    current: Option<&SnapshotClaims>,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let wanted = desired
+        .iter()
+        .map(|v| (format!("{}/{}", v.kind, v.id), v.obj_id.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let existing = current
+        .into_iter()
+        .flat_map(|v| &v.items)
+        .map(|v| (format!("{}/{}", v.kind, v.id), v.obj_id.to_string()))
+        .collect::<BTreeMap<_, _>>();
+    let wk = wanted.keys().cloned().collect::<BTreeSet<_>>();
+    let ek = existing.keys().cloned().collect::<BTreeSet<_>>();
+    let added = wk.difference(&ek).cloned().collect();
+    let removed = ek.difference(&wk).cloned().collect();
+    let changed = wk
+        .intersection(&ek)
+        .filter(|key| wanted[*key] != existing[*key])
+        .cloned()
+        .collect();
+    (added, changed, removed)
 }
 
-fn load_published_document(
-    config: &AppConfig,
-    file: &ManifestFile,
-) -> Result<DriverMetadataDocument> {
-    let path = safe_public_path(config, &file.path)?;
-    let document: DriverMetadataDocument = serde_json::from_slice(&std::fs::read(&path)?)?;
-    validate_metadata(&document)?;
-    if document.provider_driver != file.provider_driver
-        || document.schema_version != file.schema_version
-        || document.revision_seq != file.revision_seq
-        || read_sidecar_obj_id(&path)? != file.obj_id
-    {
-        bail!(
-            "published provider metadata is inconsistent: {}",
-            file.provider_driver
-        );
-    }
-    Ok(document)
+fn keys(values: &[ItemKey]) -> Vec<String> {
+    values.iter().map(ToString::to_string).collect()
+}
+fn now() -> u64 {
+    system_clock()()
 }
 
-fn safe_public_path(config: &AppConfig, relative: &str) -> Result<PathBuf> {
-    if relative.starts_with('/') || relative.contains("..") || relative.contains('\\') {
-        bail!("unsafe publication path: {relative}");
-    }
-    let base = config.publish_dir.join("aicc/driver-metadata");
-    Ok(base.join(relative))
-}
-
-fn documents_equal(left: &DriverMetadataDocument, right: &DriverMetadataDocument) -> bool {
-    serde_json::to_value(left).ok() == serde_json::to_value(right).ok()
-}
-
-fn validate_metadata_budget(
-    documents: &BTreeMap<String, (DriverMetadataDocument, bool)>,
-) -> Result<()> {
-    let mut total = 0u64;
-    for (driver, (document, _)) in documents {
-        let size = pretty_json(document)?.len() as u64;
-        if size > MAX_PROVIDER_BYTES {
-            bail!("provider metadata exceeds 64 MiB after serialization: {driver}");
-        }
-        total = total
-            .checked_add(size)
-            .ok_or_else(|| anyhow::anyhow!("provider metadata total size overflow"))?;
-        if total > MAX_MANIFEST_METADATA_BYTES {
-            bail!("manifest provider metadata exceeds 512 MiB in total");
-        }
+fn pad_for_local_link(path: &Path) -> Result<()> {
+    const MIN_BYTES: u64 = 12 * 1024;
+    let len = std::fs::metadata(path)?.len();
+    if len < MIN_BYTES {
+        let mut file = OpenOptions::new().append(true).open(path)?;
+        let padding = vec![b' '; (MIN_BYTES - len) as usize];
+        file.write_all(&padding)?;
+        file.sync_all()?;
     }
     Ok(())
-}
-
-fn write_immutable_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let bytes = pretty_json(value)?;
-    if path.exists() {
-        if std::fs::read(path)? == bytes {
-            return Ok(());
-        }
-        bail!("immutable publication conflict at {}", path.display());
-    }
-    write_temp(path, &bytes, false)
-}
-
-fn write_replaceable_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    write_temp(path, &pretty_json(value)?, true)
-}
-
-fn pretty_json<T: Serialize>(value: &T) -> Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec_pretty(value)?;
-    bytes.push(b'\n');
-    bytes.resize(bytes.len().max(MIN_NDN_LOCAL_LINK_BYTES), b' ');
-    Ok(bytes)
-}
-
-fn write_temp(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("publication path has no parent"))?;
-    std::fs::create_dir_all(parent)?;
-    let temp = parent.join(format!(
-        ".{}.{}.part",
-        path.file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("publish"),
-        std::process::id()
-    ));
-    let mut file = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .open(&temp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    if replace {
-        atomic_replace(&temp, path)?;
-    } else {
-        match std::fs::rename(&temp, path) {
-            Ok(()) => {}
-            Err(_err) if path.exists() && std::fs::read(path)? == bytes => {
-                let _ = std::fs::remove_file(&temp);
-            }
-            Err(err) => return Err(err.into()),
-        }
-    }
-    sync_parent(parent)?;
-    Ok(())
-}
-
-fn read_sidecar_obj_id(path: &Path) -> Result<String> {
-    let sidecar_path = PathBuf::from(format!("{}.cyobj", path.display()));
-    let sidecar: Sidecar = serde_json::from_slice(
-        &std::fs::read(&sidecar_path)
-            .with_context(|| format!("read NDN sidecar {}", sidecar_path.display()))?,
-    )?;
-    if sidecar.obj_id.is_empty()
-        || sidecar
-            .path_obj_jwt
-            .as_deref()
-            .unwrap_or_default()
-            .is_empty()
-    {
-        bail!(
-            "NDN sidecar is unsigned or invalid: {}",
-            sidecar_path.display()
-        );
-    }
-    let _ = sidecar.other;
-    Ok(sidecar.obj_id)
 }
 
 struct PublishLock {
     path: PathBuf,
 }
-
 impl PublishLock {
-    fn acquire(state_dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(state_dir)?;
-        let path = state_dir.join("publish.lock");
-        let mut file = match open_publish_lock(&path) {
-            Ok(file) => file,
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && stale_lock(&path) => {
-                std::fs::remove_file(&path)?;
-                open_publish_lock(&path)?
-            }
-            Err(err) => {
-                return Err(err).with_context(|| {
-                    format!(
-                        "acquire publish lock {}; another publish may be running",
-                        path.display()
-                    )
-                });
-            }
-        };
+    fn acquire(dir: &Path) -> Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let path = dir.join("publish.lock");
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&path)
+            .with_context(|| {
+                format!("acquire {}; another publish may be running", path.display())
+            })?;
         writeln!(file, "{}", std::process::id())?;
         file.sync_all()?;
         Ok(Self { path })
     }
 }
-
-fn open_publish_lock(path: &Path) -> std::io::Result<std::fs::File> {
-    OpenOptions::new().create_new(true).write(true).open(path)
-}
-
-#[cfg(target_os = "linux")]
-fn stale_lock(path: &Path) -> bool {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|value| value.trim().parse::<u32>().ok())
-        .is_some_and(|pid| !Path::new("/proc").join(pid.to_string()).exists())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn stale_lock(_path: &Path) -> bool {
-    false
-}
-
 impl Drop for PublishLock {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
-}
-
-#[cfg(unix)]
-fn sync_parent(path: &Path) -> Result<()> {
-    std::fs::File::open(path)?.sync_all()?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn sync_parent(_path: &Path) -> Result<()> {
-    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -592,8 +310,8 @@ pub fn atomic_replace(source: &Path, destination: &Path) -> Result<()> {
 #[cfg(windows)]
 pub fn atomic_replace(source: &Path, destination: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x0000_0001;
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x0000_0008;
+    const REPLACE: u32 = 0x1;
+    const WRITE_THROUGH: u32 = 0x8;
     #[link(name = "Kernel32")]
     unsafe extern "system" {
         fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
@@ -612,7 +330,7 @@ pub fn atomic_replace(source: &Path, destination: &Path) -> Result<()> {
         MoveFileExW(
             source.as_ptr(),
             destination.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            REPLACE | WRITE_THROUGH,
         )
     };
     if result == 0 {
@@ -624,129 +342,102 @@ pub fn atomic_replace(source: &Path, destination: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::METADATA_FORMAT;
     use tempfile::tempdir;
 
-    const TEST_PRIVATE_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIJBRONAzbwpIOwm0ugIQNyZJrDXxZF7HoPWAZesMedOr\n-----END PRIVATE KEY-----\n";
-
-    #[test]
-    fn inbox_rejects_filename_identity_mismatch() {
-        let temp = tempdir().unwrap();
-        let config = test_config(temp.path());
-        config.create_layout().unwrap();
-        let document = minimal_document("openai");
-        std::fs::write(
-            config.inbox_dir.join("claude.json"),
-            serde_json::to_vec(&document).unwrap(),
-        )
-        .unwrap();
-        assert!(load_inbox(&config).is_err());
-    }
-
-    #[test]
-    fn inbox_accepts_valid_complete_set() {
-        let temp = tempdir().unwrap();
-        let config = test_config(temp.path());
-        config.create_layout().unwrap();
-        let document = minimal_document("openai");
-        std::fs::write(
-            config.inbox_dir.join("openai.json"),
-            serde_json::to_vec(&document).unwrap(),
-        )
-        .unwrap();
-        let loaded = load_inbox(&config).unwrap();
-        assert_eq!(loaded.len(), 1);
-    }
-
-    #[test]
-    fn current_openai_example_is_valid() {
-        let document: DriverMetadataDocument =
-            serde_json::from_str(include_str!("../examples/inbox/openai.json")).unwrap();
-        validate_metadata(&document).unwrap();
-    }
-
     #[tokio::test]
-    async fn publish_versions_changes_and_requires_delete_confirmation() {
-        let _ = env_logger::Builder::from_env(env_logger::Env::default())
-            .is_test(true)
-            .try_init();
+    async fn doubao_agent_plan_example_publishes_a_verifiable_feed() {
         let temp = tempdir().unwrap();
-        let config = test_config(temp.path());
+        let config = AppConfig {
+            host: "metadata.example.com".into(),
+            inbox_dir: temp.path().join("inbox"),
+            publish_dir: temp.path().join("public"),
+            state_dir: temp.path().join("state"),
+            store_layout_path: temp.path().join("store-layout.json"),
+            store_dir: temp.path().join("store"),
+            signing_key_path: temp.path().join("feed.pem"),
+            signing_kid: "did:web:example.com#feed-1".into(),
+            publisher: "did:web:example.com".into(),
+            channel: "stable".into(),
+            snapshot_exp_days: 30,
+        };
         config.create_layout().unwrap();
+        config.write_feed_layout().unwrap();
         config.write_store_layout().unwrap();
-        std::fs::write(&config.signing_key_path, TEST_PRIVATE_KEY).unwrap();
-
-        let input_path = config.inbox_dir.join("openai.json");
-        let mut document = minimal_document("openai");
-        std::fs::write(&input_path, serde_json::to_vec(&document).unwrap()).unwrap();
-
-        let first = publish(&config, false, false).await.unwrap();
-        assert_eq!(first.outcome, "published");
-        assert_eq!(first.revision_seq, 1);
-        assert_eq!(first.added, vec!["openai"]);
-        let publication = load_current(&config).unwrap().unwrap();
-        assert_eq!(publication.manifest.protocol_version, 1);
-        assert_eq!(publication.manifest.files[0].schema_version, 2);
-        assert_eq!(
-            publication.manifest.files[0].path,
-            "v1/providers/openai-1.json"
-        );
-        assert!(
-            config
-                .publish_dir
-                .join("aicc/driver-metadata/index.json.cyobj")
-                .is_file()
-        );
-
-        let unchanged = publish(&config, false, false).await.unwrap();
-        assert_eq!(unchanged.outcome, "unchanged");
-        assert_eq!(unchanged.revision_seq, 1);
-
-        document.defaults.model_driver = Some("openai-compatible".to_string());
-        std::fs::write(&input_path, serde_json::to_vec(&document).unwrap()).unwrap();
-        let changed = publish(&config, false, false).await.unwrap();
-        assert_eq!(changed.revision_seq, 2);
-        assert_eq!(changed.changed, vec!["openai"]);
-
-        std::fs::remove_file(&input_path).unwrap();
-        let claude = minimal_document("claude");
         std::fs::write(
-            config.inbox_dir.join("claude.json"),
-            serde_json::to_vec(&claude).unwrap(),
+            &config.signing_key_path,
+            // RFC 8032 test vector 1, wrapped as PKCS#8. For tests only.
+            "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g\n-----END PRIVATE KEY-----\n",
         )
         .unwrap();
-        assert!(publish(&config, false, false).await.is_err());
-
-        let removed = publish(&config, true, false).await.unwrap();
-        assert_eq!(removed.revision_seq, 3);
-        assert_eq!(removed.added, vec!["claude"]);
-        assert_eq!(removed.removed, vec!["openai"]);
-        let status = status(&config).unwrap();
-        assert_eq!(status.providers.len(), 1);
-        assert_eq!(status.providers[0].provider_driver, "claude");
-        assert_eq!(status.tombstones[0].provider_driver, "openai");
-        assert_eq!(status.tombstones[0].revision_seq, 3);
-    }
-
-    fn minimal_document(driver: &str) -> DriverMetadataDocument {
-        DriverMetadataDocument {
-            format: METADATA_FORMAT.to_string(),
-            schema_version: 2,
-            provider_driver: driver.to_string(),
-            ..Default::default()
+        let examples = [
+            (
+                "known-providers/doubao.known-provider.json",
+                include_bytes!("../examples/inbox/known-providers/doubao.known-provider.json")
+                    .as_slice(),
+            ),
+            (
+                "models/doubao.model.json",
+                include_bytes!("../examples/inbox/models/doubao.model.json").as_slice(),
+            ),
+            (
+                "providers/doubao-agent-plan.provider.json",
+                include_bytes!("../examples/inbox/providers/doubao-agent-plan.provider.json")
+                    .as_slice(),
+            ),
+        ];
+        for (path, content) in examples {
+            std::fs::write(config.inbox_dir.join(path), content).unwrap();
         }
-    }
 
-    fn test_config(root: &Path) -> AppConfig {
-        AppConfig {
-            host: "metadata.example.com".to_string(),
-            inbox_dir: root.join("inbox"),
-            publish_dir: root.join("public"),
-            state_dir: root.join("state"),
-            store_layout_path: root.join("store_layout.json"),
-            store_dir: root.join("store"),
-            signing_key_path: root.join("key.pem"),
-            signing_kid: "#publish".to_string(),
+        let changes = update_lock(&config).unwrap();
+        assert_eq!(
+            changes.added,
+            [
+                "known_provider/doubao",
+                "model_driver/doubao",
+                "provider_rules/doubao-agent-plan"
+            ]
+        );
+
+        let unchanged = update_lock(&config).unwrap();
+        assert!(unchanged.added.is_empty());
+        assert!(unchanged.changed.is_empty());
+        assert!(unchanged.removed.is_empty());
+
+        let published = publish(&config, false, false).await.unwrap();
+        assert_eq!(published.outcome, "published");
+        assert_eq!(published.added, changes.added);
+        assert_eq!(published.items, 3);
+        let publisher = serde_json::from_value(serde_json::json!({
+            "did": config.publisher,
+            "keys": [{
+                "kid": config.signing_kid,
+                "jwk": {
+                    "kty": "OKP",
+                    "crv": "Ed25519",
+                    "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+                }
+            }],
+            "trust": { "aicc": 50 }
+        }))
+        .unwrap();
+        let trust = config_feed::TrustTable::new([publisher]);
+        let report = config_feed::verify_folder(&config.publish_dir, &trust, now());
+        assert!(report.is_ok(), "{report:?}");
+        assert_eq!(report.snapshots[0].items, 3);
+
+        let snapshot = load_current(&config).unwrap().unwrap();
+        for (entry, (_, source)) in snapshot.items.iter().zip(examples) {
+            let path = config.publish_dir.join("aicc").join(&entry.path);
+            let item = config_feed::parse_item(&std::fs::read(path).unwrap()).unwrap();
+            let original = serde_json::from_slice(source).unwrap();
+            assert_eq!(
+                config_feed::content_obj_id(&item.content).unwrap(),
+                config_feed::content_obj_id(&original).unwrap(),
+                "content hash changed for {}/{}",
+                entry.kind,
+                entry.id,
+            );
         }
     }
 }

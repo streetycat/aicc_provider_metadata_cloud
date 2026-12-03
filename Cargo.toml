@@ -10,9 +10,9 @@ anyhow = "1.0.100"
 clap = { version = "4.5.54", features = ["derive"] }
 env_logger = "0.11.8"
 jsonwebtoken = { version = "10.2.0", features = ["aws_lc_rs"] }
+config_feed = { path = "vendor/config_feed" }
 named_store = { git = "https://github.com/buckyos/cyfs-ndn.git", rev = "a0026f8c27efb0c4fc359ce39e9c658bc5cb00c3" }
 ndn-toolkit = { git = "https://github.com/buckyos/cyfs-ndn.git", rev = "a0026f8c27efb0c4fc359ce39e9c658bc5cb00c3" }
-regex = "1.12.2"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.149"
 tokio = { version = "1.49.0", features = ["full"] }

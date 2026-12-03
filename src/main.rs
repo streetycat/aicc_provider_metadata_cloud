@@ -1,7 +1,6 @@
 mod config;
 mod ndn_server;
 mod publisher;
-mod schema;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -29,10 +28,17 @@ enum Command {
         signing_key_path: PathBuf,
         #[arg(long)]
         signing_kid: String,
+        /// DID asserted by the signed config-feed snapshot.
+        #[arg(long)]
+        publisher: String,
+        #[arg(long, default_value = "stable")]
+        channel: String,
         #[arg(long)]
         force: bool,
     },
     Validate,
+    /// Advance feed.lock.json only for new, changed, or removed items.
+    Lock,
     Publish {
         #[arg(long)]
         allow_delete: bool,
@@ -52,6 +58,8 @@ async fn main() -> Result<()> {
             data_dir,
             signing_key_path,
             signing_kid,
+            publisher,
+            channel,
             force,
         } => {
             if cli.config.exists() && !force {
@@ -66,21 +74,30 @@ async fn main() -> Result<()> {
                 host,
                 signing_key_path,
                 signing_kid,
+                publisher,
+                channel,
             )?;
             config.create_layout()?;
+            config.write_feed_layout()?;
             config.write(&cli.config)?;
             config.write_store_layout()?;
             println!("initialized {}", cli.config.display());
             println!("inbox: {}", config.inbox_dir.display());
             println!("public URL: {}", config.source_url());
+            println!("snapshot URL: {}", config.snapshot_url());
         }
         Command::Validate => {
             let config = load_config(&cli.config)?;
-            let documents = publisher::load_inbox(&config)?;
-            println!("valid provider metadata documents: {}", documents.len());
-            for driver in documents.keys() {
-                println!("  {driver}");
+            let items = publisher::validate(&config)?;
+            println!("valid AICC config-feed items: {}", items.len());
+            for item in items {
+                println!("  {}/{}", item.kind, item.id);
             }
+        }
+        Command::Lock => {
+            let config = load_config(&cli.config)?;
+            let result = publisher::update_lock(&config)?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Command::Publish {
             allow_delete,
